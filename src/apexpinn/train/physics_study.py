@@ -1,4 +1,4 @@
-"""Declared T13 jobs: inner-only tuning, validation scales, separate final fits and shared evaluation."""
+"""Tune physics models on inner folds and evaluate separately fitted final ensembles."""
 
 from __future__ import annotations
 

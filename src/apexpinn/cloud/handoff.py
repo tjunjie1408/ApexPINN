@@ -11,6 +11,8 @@ from pathlib import Path
 from apexpinn.cloud.artifacts import digest, write_json
 from apexpinn.cloud.transfer import safe_name, unpack
 
+COLAB_BASE_SHA256 = "b787682f95e30b303bfe7a41a2739dd40051a200724f079ffcab84a7d5618a03"
+
 
 def restore_overlay(base: Path, overlay: Path, destination: Path, *, base_sha256: str) -> None:
     """Publish a new workspace; reuse it only while every declared payload still matches."""

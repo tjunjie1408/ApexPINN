@@ -40,36 +40,21 @@ def require_colab_gpu() -> None:
 def require_remote_gpu() -> None:
     """Keep Colab checks and validate explicitly supported remote GPU contexts."""
     runtime = os.environ.get("APEXPINN_REMOTE_RUNTIME")
-    if runtime not in {"sagemaker", "studio", "ec2", "kaggle"}:
+    if runtime != "kaggle":
         require_colab_gpu()
         return
-    from apexpinn.cloud.runtime import (
-        require_ec2_environment,
-        require_kaggle_environment,
-        require_sagemaker_environment,
-        require_studio_environment,
-    )
+    from apexpinn.cloud.runtime import require_kaggle_environment
 
-    if runtime == "kaggle":
-        require_kaggle_environment()
-    elif runtime == "ec2":
-        require_ec2_environment()
-    elif runtime == "studio":
-        require_studio_environment()
-    else:
-        require_sagemaker_environment()
+    require_kaggle_environment()
     devices = jax.devices()
     if (
         platform.python_version_tuple()[:2] != ("3", "12")
         or not jax.config.x64_enabled
         or jax.default_backend() != "gpu"
         or len(devices) != 1
-        or ("T4" if runtime == "kaggle" else "L4") not in devices[0].device_kind
+        or "T4" not in devices[0].device_kind
     ):
-        device_kind = "T4" if runtime == "kaggle" else "L4"
-        raise RuntimeError(
-            f"Remote execution requires Python 3.12, one {device_kind} GPU and float64; no CPU fallback"
-        )
+        raise RuntimeError("Remote execution requires Python 3.12, one T4 GPU and float64; no CPU fallback")
 
 
 def save_state(folder: Path, tree: Any, metadata: dict) -> Path:

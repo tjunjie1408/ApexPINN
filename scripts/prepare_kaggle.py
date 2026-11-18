@@ -6,14 +6,30 @@ import argparse
 import ast
 import hashlib
 import json
+import shutil
 import tempfile
 from pathlib import Path
 
 import yaml
-from prepare_sagemaker import BASE_SHA, EVIDENCE, copy_file
 
 from apexpinn.cloud.artifacts import digest, write_json
-from apexpinn.cloud.transfer import pack, unpack
+from apexpinn.cloud.handoff import COLAB_BASE_SHA256
+from apexpinn.cloud.transfer import PRIVATE_EXPORT_DOCS, pack, unpack
+
+EVIDENCE = (
+    "experiments/g0_development_20261103/acceptance.json",
+    "experiments/g1_real_20261103/acceptance.json",
+    "experiments/g1_real_20261103/review.json",
+    "experiments/pivots.md",
+    "reports/s1_identifiability.md",
+)
+
+
+def copy_file(source: Path, target: Path) -> None:
+    if source.is_symlink() or source.name.casefold() in PRIVATE_EXPORT_DOCS:
+        raise ValueError(f"private/link payload forbidden: {source}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
 
 
 def notebook(bundle_sha: str, manifest_sha: str) -> dict:
@@ -210,7 +226,7 @@ def prepare(base: Path, output: Path, *, repo: Path = Path(".")) -> dict:
     with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         tmp = Path(temporary)
         restored, payload, stage = tmp / "base", tmp / "payload", tmp / "handoff"
-        original_manifest = unpack(base, restored, expected_sha256=BASE_SHA, kind="input")
+        original_manifest = unpack(base, restored, expected_sha256=COLAB_BASE_SHA256, kind="input")
         stage.mkdir()
         names = [
             name
@@ -234,7 +250,7 @@ def prepare(base: Path, output: Path, *, repo: Path = Path(".")) -> dict:
             payload / "handoff.json",
             {
                 "schema": "apexpinn.kaggle_input/v1",
-                "base_sha256": BASE_SHA,
+                "base_sha256": COLAB_BASE_SHA256,
                 "selection": "M2/F6/mid/main",
                 "compute_status": "NOT RUN",
             },

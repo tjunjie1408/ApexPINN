@@ -16,6 +16,8 @@ wheels/
 # Leading "/" anchors to the repo root; plain "data/" would also ignore src/apexpinn/data/.
 /data/
 /checkpoints/
+# Preserve private operational records for retired infrastructure.
+/infra/
 # FastF1 caches are never source, so ignore them at any depth.
 .fastf1_cache/
 

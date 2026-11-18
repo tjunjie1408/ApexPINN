@@ -1,4 +1,4 @@
-"""T13 remote runner. --plan and --report-only never fit; execution requires a verified remote GPU."""
+"""Plan, execute or report physics-model studies with explicit remote runtime checks."""
 
 from __future__ import annotations
 
@@ -76,18 +76,17 @@ def main(argv: list[str] | None = None) -> int:
         return collect_results(
             args.out, recovered_reviews=tuple(args.recovered_review), output=args.report_out
         )
-    require_remote_gpu()
     import os
 
     expected_runtime = {
         "apexpinn.t13_cloud/v1": "colab",
-        "apexpinn.t13_sagemaker/v1": "sagemaker",
-        "apexpinn.t13_studio/v1": "studio",
-        "apexpinn.t13_ec2/v1": "ec2",
         "apexpinn.t13_kaggle/v1": "kaggle",
-    }[method["method_id"]]
+    }.get(method["method_id"])
+    if expected_runtime is None:
+        raise ValueError("the runtime in this historical method has been retired")
     if os.environ.get("APEXPINN_REMOTE_RUNTIME") != expected_runtime:
         raise ValueError("declared method and actual remote runtime differ")
+    require_remote_gpu()
     if args.self_test:
         from apexpinn.train.cloud_selftest import checkpoint_selftest
 
@@ -99,14 +98,20 @@ def main(argv: list[str] | None = None) -> int:
 
     from apexpinn.train.physics_study import run_job
 
-    g0_path = Path("experiments/g0_development_20261103/acceptance.json")
-    g1_path = Path("experiments/g1_real_20261103/acceptance.json")
-    g0, g1 = json.loads(g0_path.read_text()), json.loads(g1_path.read_text())
-    if decisions.status != "frozen" or g1["conditions"]["G1"] != "PASS":
+    data_acceptance_path = Path("experiments/g0_development_20261103/acceptance.json")
+    baseline_acceptance_path = Path("experiments/g1_real_20261103/acceptance.json")
+    data_acceptance, baseline_acceptance = (
+        json.loads(data_acceptance_path.read_text()),
+        json.loads(baseline_acceptance_path.read_text()),
+    )
+    if decisions.status != "frozen" or baseline_acceptance["conditions"]["G1"] != "PASS":
         raise ValueError("frozen decisions and accepted G0/G1 evidence required")
-    if digest(args.config) != g0["instrument"]["current_config_sha256"]:
+    if digest(args.config) != data_acceptance["instrument"]["current_config_sha256"]:
         raise ValueError("frozen config differs from G0")
-    if digest(Path("experiments/g1_real_20261103/review.json")) != g1["instrument"]["review_sha256"]:
+    if (
+        digest(Path("experiments/g1_real_20261103/review.json"))
+        != baseline_acceptance["instrument"]["review_sha256"]
+    ):
         raise ValueError("G1 review identity mismatch")
     prerequisites = (Path("reports/s1_identifiability.md"), Path("experiments/pivots.md"))
     if any(not path.is_file() for path in prerequisites):
@@ -116,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     inputs = {}
     for label in ("low", "mid", "high"):
         manifest_path = args.gold_root / f"phi_{label}" / "manifest.json"
-        if digest(manifest_path) != g0["phi"][label]["gold_manifest_sha256"]:
+        if digest(manifest_path) != data_acceptance["phi"][label]["gold_manifest_sha256"]:
             raise ValueError("Gold manifest differs from accepted input")
         manifest = json.loads(manifest_path.read_text())
         for fold, meta in manifest["folds"].items():
@@ -135,8 +140,8 @@ def main(argv: list[str] | None = None) -> int:
         "config_sha256": digest(args.config),
         "gold_sha256": inputs,
         "source_sha256": sources,
-        "G0_sha256": digest(g0_path),
-        "G1_sha256": digest(g1_path),
+        "G0_sha256": digest(data_acceptance_path),
+        "G1_sha256": digest(baseline_acceptance_path),
         "prerequisites_sha256": {path.as_posix(): digest(path) for path in prerequisites},
         "versions": {
             p: importlib.metadata.version(p)

@@ -5,7 +5,7 @@ preparation. A published artifact is evidence of a release, not proof that unfin
 
 ## GitHub: source and readable evidence
 
-Keep reusable package code, CLI scripts, configurations, thin notebooks, tests, infrastructure recipes
+Keep reusable package code, CLI scripts, configurations, thin notebooks, tests
 and selected generated reports/figures. Keep the README's status and limitations aligned with the
 released evidence. Existing tracked scientific records stay intact; do not rewrite their history to
 make the tree look smaller.
