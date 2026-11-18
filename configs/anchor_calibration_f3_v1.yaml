@@ -1,0 +1,69 @@
+method_id: apexpinn.anchor_calibration_f3/v1
+status: declared_not_run
+declared_on: '2026-11-15'
+scope: post_hoc_exploratory_saved_clean_F3_models
+motivation: sixfold_anchor_review_conditional_coverage
+parent_method: apexpinn.calibration_clean/v1
+parent_archive_sha256: 329294a1a29ecd084f7ed008ad13ec0fc304141013e5838e81c02e9ccc7151f3
+parent_declaration_sha256: 436a38be3d02024ea4db634c640c917bda6e1ba6aea069ab4c69ff544155d25b
+parent_normalization_numeric_sha256: b0175cb99b8cf51b062153263b3ebdafbcd0875920c74f0dc153c5ea631557cc
+parent_ensemble_sha256: a0d6acf63c57fbcaf0371737b98d92b24a7ab28cb579ac595aaf22859de11113
+model: M2
+ensemble_members: 5
+phi: 0.06
+horizons: [5]
+primary_horizon: 5
+split:
+  outer_fold: F3
+  calibration_fold: F5
+  original_tuning_validation_fold: F4
+  original_tuning_folds: [F1, F2, F6]
+  original_final_training_folds: [F1, F2, F4, F6]
+  reuse_original_normalization: true
+  calibration_excluded_from_all_original_model_fits_and_tuning: true
+  allow_temporal_holdout: false
+anchor:
+  arm: median_last3
+  component_offsets: median_of_last_three_observed_minus_member_shape_values
+  history: three_consecutive_clean_original_laps_ending_at_origin_same_stint
+  target: clean_same_stint_original_lap_t_plus_5
+  quality_filter: unchanged_original_protocol
+  component_scales: retain_parent_mean_all_scales_including_offset_variance
+  normalization: unchanged_parent_numeric_values
+calibrator:
+  estimator: weighted_empirical_90pct_interval_ratio
+  target_level: 0.90
+  weighting: equal_event_then_equal_origin
+  minimum_events: 2
+  factor_floor: 0.000001
+  number_of_factors: 1
+  conditional_factors: none
+  transform: affine_entire_equal_weight_mixture_about_unchanged_mean
+  reuse_parent_calibrator: false
+  freeze_before_outer_evaluation: true
+comparison:
+  arms: [median_last3_raw, median_last3_scaled]
+  same_models_targets_and_origins: true
+  metrics: [RMSE, MAE, bias, exact_mixture_CRPS, coverage50, coverage90, width50, width90]
+  summaries: [origin_pooled, equal_event, circuit, compound, event]
+  retain_all_small_strata_with_counts: true
+  statistical_intervals: none_in_v1_descriptive_pilot
+  acceptance: artifact_and_split_integrity_only_no_quality_threshold
+execution:
+  location: user_launched_hosted_colab_L4
+  python: '3.12'
+  float64: true
+  new_model_fits: 0
+  optimizer_updates: 0
+  scale_estimation_runs: 1
+  preflight_origins_per_role: 8
+  replay_reference: parent_raw_h5_forecasts_all_eligible_origins
+  replay_atol_s: 0.00000001
+  runtime_estimate: unknown_until_preflight
+  resume: hash_bound_per_origin_cache_and_frozen_scale_recipe
+limitations:
+  untouched_outer_test_claim: false_prior_F3_results_already_reviewed
+  coverage_guarantee: none_under_circuit_shift_and_dependent_laps
+  monaco_repair_claim: false_Monaco_not_in_F3_outer_population
+  sixfold_zero_fit_extension_claim: false_requires_independently_reserved_calibration_models
+  G2_or_P2_acceptance: false
