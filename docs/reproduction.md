@@ -13,7 +13,7 @@ uv run --no-sync pytest -q -p no:cacheprovider tests/test_kaggle_handoff.py
 The selected file uses mocked execution and saved/toy artifacts without optimizer updates.
 Do not substitute an unrestricted `pytest` run; some historical tests fit models.
 
-Preview the pending Kaggle selection without creating a study or fitting:
+Inspect the historical Kaggle selection without creating a study or fitting:
 
 ```bash
 uv run --no-sync python scripts/run_models.py --method configs/t13_kaggle_v1.yaml --out data/f6_plan --model M2 --fold F6 --phi mid --variant main --plan

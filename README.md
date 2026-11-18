@@ -23,7 +23,9 @@ flowchart LR
     F -. Planned .-> G[Frozen predictor and pit strategy]
 ```
 
-- **Data:** deterministic eligibility filters, circuit-grouped folds and training-only normalization.
+- **Data:** compare versioned lap-eligibility and anchoring rules on matched forecast origins.
+  Record the retained population and circuit-level coverage alongside forecast error. Circuit-grouped
+  splits and training-only normalization keep held-out observations out of preprocessing.
 - **Models:** a collocation PINN, a differentiable ODE model and four non-physics baselines.
 - **Evaluation:** rolling forecast origins, multiple horizons, exact Gaussian-mixture uncertainty,
   calibration diagnostics and descriptive comparisons with matched baseline populations.
@@ -34,10 +36,10 @@ flowchart LR
 
 | Component | Recorded status | Evidence |
 | :--- | :--- | :--- |
-| Synthetic identifiability study | Complete and frozen; unfavorable outcomes retained | [S1 report](reports/s1_identifiability.md) |
-| Development data pipeline / G0 | Accepted in its recorded scope | [Data report](reports/data_report.md) |
-| Real B0-B3 benchmark / G1 | PASS | [Baseline evaluation](reports/eval_baselines.md) |
-| Real-data M1/M2 / T13 | Partial; imported M2/mid results through F5, F6 pending | [Current status](docs/status.md) |
+| Synthetic identifiability study | Complete and frozen; unfavorable outcomes retained | [Identifiability report](reports/s1_identifiability.md) |
+| Development data pipeline | Accepted in its recorded scope | [Data report](reports/data_report.md) |
+| Real B0-B3 benchmark | PASS | [Baseline evaluation](reports/eval_baselines.md) |
+| Real-data physics forecasts | Six-fold M2/mid review complete; other comparisons remain partial | [Current status](docs/status.md) |
 | Clean calibration extension | Separate completed F3 pilot, not a replacement for original runs | [Method declaration](docs/calibration_clean_v1.md) |
 | Frozen predictor, simulator and temporal holdout | Pending | [Remaining work](docs/status.md#remaining-work) |
 | GitHub and Hugging Face release | Preparation only | [Publication plan](docs/publication.md) |
@@ -69,11 +71,11 @@ uv run --no-sync pytest -q -p no:cacheprovider tests/test_kaggle_handoff.py
 Training is remote and user-launched. Do not execute the full test suite or training notebooks locally;
 some historical tests run optimizer updates. See [reproduction and execution boundaries](docs/reproduction.md).
 
+- [Compare saved evaluations in MLflow](docs/tracking.md)
 - [Documentation index](docs/README.md)
 - [Notebook selection](notebooks/README.md)
 - [Kaggle F6 setup and resume](notebooks/kaggle/README.md)
 - [Colab training and result transfer](notebooks/colab/README.md)
-- [Infrastructure references](infra/README.md)
 
 ## Repository layout
 
@@ -85,7 +87,6 @@ some historical tests run optimizer updates. See [reproduction and execution bou
 | `tests/` | Behavioral and scientific contract checks; inspect fitting scope before running |
 | `notebooks/` | Thin wrappers for user-launched remote execution |
 | `reports/` | Generated scientific reports, figures and source provenance |
-| `infra/`, `docker/` | Optional infrastructure and container recipes |
 | `data/`, `checkpoints/` | Local data/model artifacts, excluded from new Git additions |
 | `experiments/` | Scientific run records; existing tracked evidence is preserved |
 

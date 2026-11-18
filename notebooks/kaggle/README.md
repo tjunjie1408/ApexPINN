@@ -1,5 +1,20 @@
 # Kaggle M2/F6/mid handoff
 
+For the current **saved F1 uncertainty analysis**, use [the CPU notebook](forecast_uncertainty_v1.ipynb)
+and [guide](../../docs/forecast_uncertainty_run.md). Prepared, NOT RUN. Choose accelerator None.
+It resamples saved M1/B1/B3 errors without loading models or repeating training.
+
+For the completed **frozen H2 M1 diagnostic**, retain [the notebook](checkpoint_diagnostics_v1.ipynb) and
+[diagnostic guide](../../docs/checkpoint_diagnostics_run.md). Its full export is now verified. Retain this
+notebook as completed execution lineage; no diagnostic rerun or repeated training is pending here.
+
+For the current **H2 M1/F1 pilot**, use [its separate notebook](circuit_pinn_v1.ipynb) and
+[execution guide](../../docs/circuit_pinn_kaggle_run.md). It prepares M1 only, without replaying
+Colab B1/B3. The F6 instructions below are historical and must not be used for H2.
+
+The H2 M1 export was imported on 2026-11-17. The [saved-result review](../../docs/circuit_validation_pilot_review.md)
+is now the next reference; preserve the completed run rather than starting another fit.
+
 Prepared, NOT RUN. User-launched remote training only. No local fitting and no AWS resources.
 The user reports successful Colab Pro linking and a Kaggle bonus-hours confirmation. The account's
 actual remaining weekly allowance has not been independently inspected. Do not promise a completion time.
