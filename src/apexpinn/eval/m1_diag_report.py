@@ -1,9 +1,9 @@
-"""Exploratory M1 diagnostics report (PLAN T5 method declarations, `M1` exploratory diagnostics).
+"""Exploratory M1 diagnostics report.
 
 Pure functions over loaded run records: the frozen v1 M1 records of experiments/s1/ give the baseline row,
 and each variant of apexpinn.train.m1_diag gives one row per seed. The report applies mechanical checks
 only (residual ratio, k_c tolerance, the R2 stall rule of s1_report.stalled). It interprets nothing, it is
-not S1b evidence, and the P1 decision stays with the user in experiments/pivots.md.
+not parameter recovery evidence, and the P1 decision stays with the user in experiments/pivots.md.
 """
 
 from __future__ import annotations
@@ -12,9 +12,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from apexpinn.eval.s1_report import (
+from apexpinn.eval.identifiability_report import (
     M1_DIAG_DECLARATION,
-    P1_DECISION_SENTENCE,
+    MODEL_SELECTION_DECISION,
     RESIDUAL_RATIO_FLAG,
     Records,
     _diag,
@@ -27,6 +27,15 @@ from apexpinn.eval.s1_report import (
     stalled,
     write_report,
 )
+from apexpinn.train.identifiability_study import (
+    DEFAULT_DECISIONS,
+    RunSpec,
+    StudyConfig,
+    gated_names,
+    load_records,
+    param_names,
+    usable,
+)
 from apexpinn.train.m1_diag import (
     DEFAULT_SEEDS,
     DIAG_NOISE,
@@ -36,15 +45,6 @@ from apexpinn.train.m1_diag import (
     VARIANTS,
     base_config,
     variant_config,
-)
-from apexpinn.train.s1_study import (
-    DEFAULT_DECISIONS,
-    RunSpec,
-    StudyConfig,
-    gated_names,
-    load_records,
-    param_names,
-    usable,
 )
 
 __all__ = ["DIAG_BANNER", "build_m1_diag_report", "diag_rows", "render_m1_diag_report"]
@@ -241,7 +241,7 @@ def render_m1_diag_report(
                 f"{_check_text(r['ratio_below_flag'], na)}; any `k_c` within {100 * tol_k:g}%: "
                 f"{_check_text(r['k_within_tol'], na)}; R2 stall flag: {_check_text(r['stalled'], na)}."
             )
-    lines += ["", P1_DECISION_SENTENCE, ""]
+    lines += ["", MODEL_SELECTION_DECISION, ""]
     lines += [
         "## How to run",
         "",

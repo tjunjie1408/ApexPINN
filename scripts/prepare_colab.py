@@ -1,4 +1,4 @@
-"""Export existing G1 forecasts and build the current code/data handoff. Never fits a model."""
+"""Export saved baseline forecasts and assemble their Colab inputs."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import pandas as pd
 
 from apexpinn.cloud.artifacts import digest, write_json
 from apexpinn.cloud.transfer import input_paths, pack
-from apexpinn.eval.g1_report import read_study_for_review
+from apexpinn.eval.baseline_sweep_report import read_study_for_review
 
 
 def records_digest(records: list[dict]) -> str:

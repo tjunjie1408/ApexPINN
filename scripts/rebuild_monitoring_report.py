@@ -1,4 +1,4 @@
-"""Build a T13 monitoring report from a verified import and its saved recovery metrics."""
+"""Rebuild a monitoring report from a verified import and saved recovery metrics."""
 
 from __future__ import annotations
 

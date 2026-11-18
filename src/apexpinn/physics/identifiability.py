@@ -43,7 +43,7 @@ PRIOR_RANGES: dict[str, tuple[float, float, str]] = {
 # Optimizer box for the S1c ODE likelihood, natural units (low, high). PRIOR_RANGES widened 10x on each
 # side in log; h_opt matches s1_study.H_OPT_GRID_CLIP. The box keeps L-BFGS-B line searches out of the
 # stiff region of very large k_c, where explicit Tsit5 runs out of max_steps.
-S1C_BOUNDS: dict[str, tuple[float, float]] = {
+PROFILE_PARAMETER_BOUNDS: dict[str, tuple[float, float]] = {
     "k": (0.01, 10.0),
     "rho": (0.002, 2.0),
     "gamma": (0.1, 60.0),
@@ -804,12 +804,12 @@ class ThetaLayout:
     def coordinate_bounds(
         self, box: Mapping[str, tuple[float, float]] | None = None
     ) -> list[tuple[float, float]]:
-        """(lo, hi) per coordinate in layout order, from a natural-units box (default S1C_BOUNDS).
+        """Return coordinate bounds in layout order from a natural-units box.
 
         Log of the box for k, rho, gamma and kappa, logit for h_opt. box maps each group name and
         'kappa' to (low, high) with 0 < low < high (and high < 1 for h_opt).
         """
-        box = S1C_BOUNDS if box is None else box
+        box = PROFILE_PARAMETER_BOUNDS if box is None else box
         coords: dict[str, tuple[float, float]] = {}
         for name in (*_GROUPS, "kappa"):
             if name not in box:

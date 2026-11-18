@@ -9,10 +9,9 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from prepare_colab_patch import BASE_SHA, RESTORE
-from prepare_m1_diagnostic import cell
-
 from apexpinn.cloud.artifacts import digest, write_json
+from apexpinn.cloud.colab_overlay import RESTORE, cell
+from apexpinn.cloud.handoff import COLAB_BASE_SHA256
 from apexpinn.cloud.transfer import pack
 from apexpinn.train.calibration_study import read_spec
 
@@ -31,7 +30,7 @@ def prepare(output: Path) -> dict:
                 target = payload / source
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
-        write_json(payload / "handoff.json", {"base_sha256": BASE_SHA, "compute_status": "NOT RUN"})
+        write_json(payload / "handoff.json", {"base_sha256": COLAB_BASE_SHA256, "compute_status": "NOT RUN"})
         archive = stage / "apexpinn_calibration_clean_v1.zip"
         manifest = pack(payload, [p for p in payload.rglob("*") if p.is_file()], archive, kind="input")
         archive_sha = digest(archive)
@@ -62,7 +61,7 @@ and raw-noise estimator. No S1, v1 score, threshold, G2 or P2 decision is change
             "code",
             f"""DRIVE_ROOT = Path('/content/drive/MyDrive/apexpinn')
 INPUT_BUNDLE = DRIVE_ROOT / 'inputs/apexpinn_t13_input_v1.zip'
-BUNDLE_SHA256 = '{BASE_SHA}'
+BUNDLE_SHA256 = '{COLAB_BASE_SHA256}'
 OVERLAY_BUNDLE = DRIVE_ROOT / 'inputs/{archive.name}'
 OVERLAY_SHA256 = '{archive_sha}'
 PILOT_ID = 'calib_clean_m2_f3_mid_v1'
@@ -220,7 +219,7 @@ print('SHA-256:', file_sha(EXPORT))
                 "archive_sha256": archive_sha,
                 "notebook_sha256": digest(target),
                 "payloads": len(manifest["files"]),
-                "base_sha256": BASE_SHA,
+                "base_sha256": COLAB_BASE_SHA256,
                 "new_base_fits_when_launched": 25,
                 "existing_F3_modified": False,
             },

@@ -1,10 +1,10 @@
-"""Run the S1 identifiability study (PLAN T5: S1b recovery, S1c profiles, S1d misspecification).
+"""Run the synthetic identifiability study.
 
 Each run writes one JSON record; a rerun skips finished runs, so the study can be stopped and resumed.
 The report is rebuilt from the records at the end of every call. Run from the repository root:
 
-    uv run python scripts/run_s1.py --config smoke     # pipeline check, writes experiments/s1_smoke/
-    uv run python scripts/run_s1.py --config full      # the study, writes experiments/s1/
+    uv run python scripts/run_identifiability.py --config smoke     # pipeline check
+    uv run python scripts/run_identifiability.py --config full      # the study, writes experiments/s1/
 
 Local overnight run: start the full command and leave it; rerun the same command to resume after an
 interruption.
@@ -28,7 +28,7 @@ status error never block and are rerun.
 No full-study wall time has been measured yet. The report's wall-time table shows measured times only.
 Before committing a machine overnight, time one full profile run (the record is kept and reused):
 
-    uv run python scripts/run_s1.py --config full --part main --only <run_id>
+    uv run python scripts/run_identifiability.py --config full --part main --only <run_id>
 
 with run_id main_profile_ode_well_specified_noise0.05_seed0, then read wall_time_s in its JSON record.
 """
@@ -43,8 +43,8 @@ import argparse  # noqa: E402
 import sys  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-from apexpinn.eval.s1_report import load_records, render_report, write_report  # noqa: E402
-from apexpinn.train.s1_study import full_config, parse_shard, run_study, smoke_config  # noqa: E402
+from apexpinn.eval.identifiability_report import load_records, render_report, write_report  # noqa: E402
+from apexpinn.train.identifiability_study import full_config, parse_shard, run_study, smoke_config  # noqa: E402
 
 
 def _shard(text: str) -> tuple[int, int]:

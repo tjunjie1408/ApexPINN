@@ -7,9 +7,8 @@ import ast
 import json
 from pathlib import Path
 
-from prepare_m1_diagnostic import cell
-
 from apexpinn.cloud.artifacts import digest, write_json
+from apexpinn.cloud.colab_overlay import cell
 from apexpinn.eval.review_figures import budget_plan
 
 

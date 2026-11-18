@@ -73,7 +73,7 @@ def test_overlay_restores_and_rejects_modified_workspace(tmp_path):
         restore_overlay(archive, restored_patch, destination, base_sha256=digest(archive))
 
 
-def test_s4_passes_recorded_context_and_history_requirement(monkeypatch):
+def test_forecast_passes_recorded_context_and_history_requirement(monkeypatch):
     from apexpinn.eval import physics_report
 
     gold = pd.DataFrame(

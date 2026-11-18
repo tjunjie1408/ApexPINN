@@ -9,18 +9,10 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from prepare_colab_patch import BASE_SHA, RESTORE
-
 from apexpinn.cloud.artifacts import digest, write_json
+from apexpinn.cloud.colab_overlay import RESTORE, cell
+from apexpinn.cloud.handoff import COLAB_BASE_SHA256
 from apexpinn.cloud.transfer import pack
-
-
-def cell(kind: str, text: str) -> dict:
-    value = {"cell_type": kind, "metadata": {}, "source": text.splitlines(keepends=True)}
-    if kind == "code":
-        ast.parse(text)
-        value.update(execution_count=None, outputs=[])
-    return value
 
 
 def prepare(output: Path) -> dict:
@@ -37,7 +29,7 @@ def prepare(output: Path) -> dict:
                 target = payload / source
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
-        write_json(payload / "handoff.json", {"base_sha256": BASE_SHA, "compute_status": "NOT RUN"})
+        write_json(payload / "handoff.json", {"base_sha256": COLAB_BASE_SHA256, "compute_status": "NOT RUN"})
         archive = stage / "apexpinn_m1_diagnostic_v1.zip"
         pack(payload, [p for p in payload.rglob("*") if p.is_file()], archive, kind="input")
         patch_sha = digest(archive)
@@ -71,7 +63,7 @@ Completed run files stay on Drive and are read only. New reports go under `apexp
             "code",
             f"""DRIVE_ROOT = Path('/content/drive/MyDrive/apexpinn')
 INPUT_BUNDLE = DRIVE_ROOT / 'inputs/apexpinn_t13_input_v1.zip'
-BUNDLE_SHA256 = '{BASE_SHA}'
+BUNDLE_SHA256 = '{COLAB_BASE_SHA256}'
 OVERLAY_BUNDLE = DRIVE_ROOT / 'inputs/{archive.name}'
 OVERLAY_SHA256 = '{patch_sha}'
 SOURCE_RUN = DRIVE_ROOT / 'runs/t13_m1_f1_mid_patch01'
@@ -158,7 +150,7 @@ print('SHA-256:', file_sha(EXPORT))
                 "compute_status": "NOT RUN",
                 "archive_sha256": patch_sha,
                 "notebook_sha256": digest(target),
-                "base_sha256": BASE_SHA,
+                "base_sha256": COLAB_BASE_SHA256,
                 "source_run": "t13_m1_f1_mid_patch01",
                 "training": False,
                 "optimizer_updates": 0,

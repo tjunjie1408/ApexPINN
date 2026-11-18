@@ -1,4 +1,4 @@
-"""Pure G0 data-report builder. Reads the Gold build receipt, never fits or changes data."""
+"""Render data-quality evidence from the Gold build receipt."""
 
 from __future__ import annotations
 

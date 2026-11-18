@@ -1,35 +1,6 @@
-"""S1 identifiability study runner: S1b recovery fits, S1c profiles and spectra, S1d misspecification.
+"""Evaluate synthetic parameter recovery, likelihood profiles and model misspecification.
 
-See PRD.md section 6.4 (S1b, S1c, S1d), PLAN.md T5 (study run, misspecification study, pass criteria) and
-the T5 'Method declarations' block, which this module implements:
-
-- S1b: M1 (PINN) and M2 (ODE model) are trained on lap time only from a prior draw, never from the truth.
-  The S1b v1 outcome is frozen; M2v2 (M2 method version 2) trains the M2 setup from m2v2_n_starts prior
-  draws and keeps the start with the lowest final scored residual RMS, reported alongside M2 v1.
-- S1c: profiles and the Gauss-Newton spectrum use the exact ODE likelihood with b_s concentrated out
-  (physics.identifiability.ode_least_squares), per dataset, in log / logit coordinates. The MLE and the
-  profile solves keep the free coordinates inside identifiability.S1C_BOUNDS, and a failed ODE solve
-  gives a failed point instead of stopping the run. Each bounded 95% interval endpoint is refined by
-  Brent's method on real profile solves, and the v1 linear interval is kept as interval_linear (interval
-  method v2, PROFILE_METHOD_VERSION 3).
-- Keys: the data key is jax.random.key(seed), shared by every noise level and variant of a seed (paired
-  design); the prior initialization draw comes from fold_in(key, 101) and is shared by M1, M2 and the
-  first profile start of that seed.
-- M2 joins the misspecification study only if the slowest main-study M2 fit took under 600 s. While any
-  main M2 fit record is missing or failed, M2 is undecided: part misspec runs the M1 and profile runs and
-  adds the M2 runs on a later call, once every main M2 fit has finished.
-
-Every run writes one JSON record <out_dir>/<run_id>.json (atomic: tmp file plus os.replace). A record
-stores the config hash of the settings the run used (including a digest of the synthetic generator and
-residual equation sources, the prior ranges and the key fold offsets; for profile runs also the optimizer
-box, the ODE max_steps and the profile method version), so a rerun skips completed runs and refuses to
-mix finished records from a changed config unless force=True. Error records never block and are rerun.
-Runs can be split across machines with shards, and `only` restricts a call to named runs (for example to
-time one full profile run).
-
-Paths in StudyConfig are relative to the repository root; run_study and scripts/run_s1.py resolve them
-against a root argument. Call jax.config.update('jax_enable_x64', True) before running: the configs train
-in float64.
+Records bind numerical settings and generator sources to a configuration hash.
 """
 
 from __future__ import annotations
@@ -59,7 +30,7 @@ from apexpinn.models.stints import StintBatch, batch_from_synthetic
 from apexpinn.physics.diagnostics import detect_collapse, residual_rms, wear_violation_rate
 from apexpinn.physics.identifiability import (
     PRIOR_RANGES,
-    S1C_BOUNDS,
+    PROFILE_PARAMETER_BOUNDS,
     Interval,
     ProfileResult,
     RefinedSide,
@@ -90,8 +61,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DECISIONS = "configs/decisions_v1.yaml"
 GROUPS = ("rho", "k", "gamma", "h_opt", "kappa")  # profile order; ThetaLayout order is k, rho, gamma, h_opt
 POSITIVE_GROUPS = ("rho", "k", "gamma", "kappa")  # profiled on a multiplicative grid in log coordinates
-MODELS = ("M1", "M2", "M2v2")  # M2v2: M2 method version 2, multi-start (PLAN T5 method declarations)
-V1_MODELS = ("M1", "M2")  # the S1b v1 models; StudyConfig.models_main defaults to these
+MODELS = ("M1", "M2", "M2v2")  # M2v2: M2 method version 2, multi-start
+V1_MODELS = ("M1", "M2")  # the parameter recovery v1 models; StudyConfig.models_main defaults to these
 M2_V2_METHOD_VERSION = 2  # part of every M2v2 fit's config_hash
 M2_V2_SELECTION = "min_final_scored_rms"  # M2v2 keeps the start with the lowest final scored residual RMS
 MISSPEC_STUDY_VARIANTS = ("wrong_phi", "student_t", "piecewise_wear", "drop_early", "traffic")
@@ -104,11 +75,11 @@ H_OPT_OFFSETS = tuple(round(float(x), 6) for x in np.linspace(-0.35, 0.35, 13))
 M1_WEIGHTS = LossWeights(data=1.0, thermal=1.0, wear=1.0, mono=0.1, reg=1e-6)
 M2_WEIGHTS = LossWeights(data=1.0)  # M2 returns only the 'data' term
 CONVERGENCE_TAIL = 0.2  # relative objective change over the last 20% of logged steps
-# Key derivation (PLAN T5 method declarations): fold_in offsets of jax.random.key(seed).
+# Key derivation: fold_in offsets of jax.random.key(seed).
 PRIOR_FOLD, NET_FOLD, TRAIN_FOLD, COLLOC_FOLD, START_FOLD = 101, 102, 103, 104, 200
 # Profile method version, part of every profile run's config_hash. 1 = unbounded L-BFGS-B, a failed ODE
-# solve stops the run. 2 = box bounds S1C_BOUNDS and failed-solve handling, declared in PLAN T5. 3 =
-# interval method v2: bounded endpoints refined by Brent's method on real profile solves (PLAN T5).
+# solve stops the run. Version 2 introduced bounded profiles and failed-solve handling. Version 3 uses
+# interval method v2: bounded endpoints refined by Brent's method on real profile solves.
 PROFILE_METHOD_VERSION = 3
 REFINE_XTOL = 1e-4  # interval method v2: Brent tolerance in the grid coordinate (log, or logit for h_opt)
 REFINE_MAX_ITER = 30  # interval method v2: at most this many Brent iterations per side
@@ -141,14 +112,14 @@ def _increasing(name: str, values: Sequence[float], *, positive: bool) -> tuple[
 
 @dataclass(frozen=True)
 class StudyConfig:
-    """Settings of one S1 study (smoke_config or full_config). Frozen and hashable.
+    """Settings of one identifiability study (smoke_config or full_config). Frozen and hashable.
 
     tolerance holds the O6 recovery tolerances as sorted (group, relative tolerance) pairs, e.g.
-    (('k', 0.25), ('rho', 0.15)); groups with a tolerance are recovery-gated (S1b). grid_factors multiply
+    (('k', 0.25), ('rho', 0.15)); tolerances determine recovery. grid_factors multiply
     the MLE value of positive parameters; h_opt_offsets are added to the MLE h_opt and clipped to
     [0.02, 0.98]. out_dir and report_path are relative to the repository root. models_main defaults to the
-    S1b v1 models (V1_MODELS); smoke_config and full_config add 'M2v2', the M2 v2 multi-start fit from
-    m2v2_n_starts prior draws (PLAN T5 method declarations). m1_latent is the PINN latent_mode of M1 fits;
+    original recovery models (V1_MODELS); smoke_config and full_config add the multi-start M2v2 fit from
+    m2v2_n_starts prior draws. m1_latent is the PINN latent_mode of M1 fits;
     only the exploratory M1 diagnostics (apexpinn.train.m1_diag) set it to 'tanh'.
     """
 
@@ -306,7 +277,7 @@ def smoke_config(decisions_path: str | Path = DEFAULT_DECISIONS) -> StudyConfig:
 
 
 def full_config(decisions_path: str | Path = DEFAULT_DECISIONS) -> StudyConfig:
-    """The S1 study of PLAN T5: O6 seeds and noise levels, M1, M2 and M2v2, all five profiled parameters."""
+    """Use the declared seeds and noise levels, three model variants and five profile parameters."""
     seeds, noise, tolerance = _o6(decisions_path)
     return StudyConfig(
         name="full",
@@ -582,7 +553,7 @@ def generator_digest() -> str:
 
 
 def _ode_max_steps() -> int:
-    """ODEModel.max_steps class default: the step budget of every ODE solve in the S1c likelihood."""
+    """Return the per-solve step budget used by the likelihood."""
     return int(next(f.default for f in fields(ODEModel) if f.name == "max_steps"))
 
 
@@ -591,7 +562,7 @@ def _settings(cfg: StudyConfig, spec: RunSpec) -> dict[str, Any]:
 
     Every run also hashes the data and initialization code it depends on: the source digest of the
     generator and the residual equations, the variant's Misspecification fields, PRIOR_RANGES and the key
-    fold offsets. Profile runs also hash the optimizer box S1C_BOUNDS, the ODE max_steps,
+    fold offsets. Profile runs also hash the optimizer box PROFILE_PARAMETER_BOUNDS, the ODE max_steps,
     PROFILE_METHOD_VERSION and the interval method v2 settings REFINE_XTOL and REFINE_MAX_ITER. M2v2 fits
     hash the M2 settings under the key 'm2v2' plus m2v2_n_starts, the selection rule and
     M2_V2_METHOD_VERSION; the 'm1' and 'm2' blocks of the v1 fits are unchanged, so their hashes are too.
@@ -634,7 +605,7 @@ def _settings(cfg: StudyConfig, spec: RunSpec) -> dict[str, Any]:
                 "rtol": cfg.ode_rtol,
                 "atol": cfg.ode_atol,
             }
-        else:  # M2v2: the M2 setup from m2v2_n_starts prior draws (PLAN T5 method declarations)
+        else:  # M2v2: the M2 setup from m2v2_n_starts prior draws
             settings["m2v2"] = {
                 "train": asdict(cfg.m2_train),
                 "weights": asdict(cfg.m2_weights),
@@ -655,7 +626,7 @@ def _settings(cfg: StudyConfig, spec: RunSpec) -> dict[str, Any]:
             "maxiter": cfg.minimize_maxiter,
             "rtol": cfg.ode_rtol,
             "atol": cfg.ode_atol,
-            "bounds": {g: list(v) for g, v in sorted(S1C_BOUNDS.items())},
+            "bounds": {g: list(v) for g, v in sorted(PROFILE_PARAMETER_BOUNDS.items())},
             "max_steps": _ode_max_steps(),
             "method_version": PROFILE_METHOD_VERSION,
             "refine_xtol": REFINE_XTOL,
@@ -803,7 +774,7 @@ def build_fit_record(
     if spec.model == "M1" and cfg.m1_latent != "linear":
         conditions += f", latent_mode={cfg.m1_latent}"
     model_name = "apexpinn.models.pinn.PINN" if spec.model == "M1" else "apexpinn.models.ode_model.ODEModel"
-    instrument = f"apexpinn.train.s1_study.run_fit, apexpinn.train.trainer.train, {model_name}"
+    instrument = f"apexpinn.train.identifiability_study.run_fit, apexpinn.train.trainer.train, {model_name}"
     records = [
         _metric(
             f"relative error (estimate - truth) / truth of {n}, dimensionless",
@@ -862,13 +833,13 @@ def build_profile_record(
         f"noise_s={spec.noise_s:g} s, lap time only, exact ODE likelihood with b_s concentrated out, "
         f"log / logit coordinates, MLE from {cfg.n_starts} start(s) (start 0 = prior draw fold_in(key("
         f"{spec.seed}), {PRIOR_FOLD})), L-BFGS-B maxiter={cfg.minimize_maxiter}, free coordinates "
-        f"inside S1C_BOUNDS, profile method v{PROFILE_METHOD_VERSION}, interval method v2 (brentq, "
+        f"inside profile bounds, profile method v{PROFILE_METHOD_VERSION}, interval method v2 (brentq, "
         f"xtol {REFINE_XTOL:g}, at most {REFINE_MAX_ITER} iterations per side; v1 linear interval kept "
         f"as interval_linear), rtol={cfg.ode_rtol:g}, atol={cfg.ode_atol:g}, "
         f"max_steps={_ode_max_steps()}, device={_device()}"
     )
     instrument = (
-        "apexpinn.train.s1_study.run_profile, apexpinn.physics.identifiability "
+        "apexpinn.train.identifiability_study.run_profile, apexpinn.physics.identifiability "
         "(ode_least_squares, ode_mle, profile_likelihood, likelihood_interval, refine_interval, "
         "gauss_newton_spectrum)"
     )
@@ -942,7 +913,7 @@ def select_start(rms: Sequence[float | None]) -> int:
     """Index of the start with the lowest finite final scored residual RMS (M2 v2 selection).
 
     Non-finite or None values are ignored, ties go to the lowest index, and 0 is returned when no value is
-    finite. The selection reads only the residual RMS, never the truth (PLAN T5, `M2` v2).
+    finite. The selection reads only the residual RMS, never the truth.
     """
     best: int | None = None
     for i, value in enumerate(rms):
@@ -1228,12 +1199,12 @@ def _profile_entry(
 
 
 def run_profile(cfg: StudyConfig, spec: RunSpec) -> dict:
-    """S1c on one dataset: ODE-likelihood MLE, Gauss-Newton spectrum, and profiles of profile_params.
+    """Compute the ODE-likelihood MLE, Gauss-Newton spectrum and profiles on one dataset.
 
     One jitted value_and_grad of the SSE (eqx.filter_jit, so equinox runtime errors stay readable) is
     built per dataset and shared by the MLE and every profile, so the Diffrax gradient compiles once.
-    The MLE and every profile solve keep the free coordinates inside S1C_BOUNDS; a failed ODE solve gives
-    a non-finite SSE, which the optimizers back off from (PLAN T5 method declarations). Each bounded 95%
+    The MLE and every profile solve keep the free coordinates inside the bounds; a failed ODE solve gives
+    a non-finite SSE, which the optimizers back off from. Each bounded 95%
     interval endpoint is then refined by refine_interval with the same value_and_grad, box and maxiter
     (interval method v2); wall_time_s['refine'] is the part of wall_time_s['profiles'] it took. Any
     exception is re-raised as ProfileRunError naming the phase (and the profiled parameter) with the
@@ -1267,7 +1238,7 @@ def _run_profile(cfg: StudyConfig, spec: RunSpec, state: dict[str, Any], done: d
     ds = dataset_for(cfg, spec)
     batch = batch_from_synthetic(ds)
     layout = ThetaLayout.from_compounds(cfg.compounds)
-    bounds = layout.coordinate_bounds(S1C_BOUNDS)
+    bounds = layout.coordinate_bounds(PROFILE_PARAMETER_BOUNDS)
     base = init_physics(spec)
     sse_fn, residual_fn, n_obs = ode_least_squares(batch, layout, base, rtol=cfg.ode_rtol, atol=cfg.ode_atol)
     value_and_grad = eqx.filter_jit(jax.value_and_grad(sse_fn))

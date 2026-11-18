@@ -11,7 +11,7 @@ from apexpinn.models.pinn import PINN
 from apexpinn.models.stints import batch_from_synthetic
 from apexpinn.physics.identifiability import (
     PRIOR_RANGES,
-    S1C_BOUNDS,
+    PROFILE_PARAMETER_BOUNDS,
     Interval,
     ProfilePointError,
     ProfileResult,
@@ -701,7 +701,7 @@ def test_prior_ranges_cover_the_synthetic_truth():
 
 
 def test_coordinate_bounds_follow_the_layout_order(x64):
-    assert S1C_BOUNDS == {
+    assert PROFILE_PARAMETER_BOUNDS == {
         "k": (0.01, 10.0),
         "rho": (0.002, 2.0),
         "gamma": (0.1, 60.0),
@@ -709,10 +709,10 @@ def test_coordinate_bounds_follow_the_layout_order(x64):
         "kappa": (0.03, 30.0),
     }
     layout = ThetaLayout.from_compounds(("C2", "C3", "C4"))
-    bounds = layout.coordinate_bounds(S1C_BOUNDS)
+    bounds = layout.coordinate_bounds(PROFILE_PARAMETER_BOUNDS)
     assert len(bounds) == 13 and all(lo < hi for lo, hi in bounds)
     for i, group in enumerate(GROUPS):
-        low, high = S1C_BOUNDS[group]
+        low, high = PROFILE_PARAMETER_BOUNDS[group]
         if group == "h_opt":
             expected = (np.log(low / (1.0 - low)), np.log(high / (1.0 - high)))
         else:
@@ -724,9 +724,9 @@ def test_coordinate_bounds_follow_the_layout_order(x64):
     v = layout.to_vector(default_theta_true())
     assert all(lo < x < hi for x, (lo, hi) in zip(v, bounds, strict=True))
     with pytest.raises(ValueError, match="box"):
-        layout.coordinate_bounds({**S1C_BOUNDS, "k": (1.0, 0.5)})
+        layout.coordinate_bounds({**PROFILE_PARAMETER_BOUNDS, "k": (1.0, 0.5)})
     with pytest.raises(ValueError, match="box"):
-        layout.coordinate_bounds({**S1C_BOUNDS, "h_opt": (0.1, 1.0)})
+        layout.coordinate_bounds({**PROFILE_PARAMETER_BOUNDS, "h_opt": (0.1, 1.0)})
     with pytest.raises(ValueError, match="box"):
         layout.coordinate_bounds({"k": (0.01, 10.0)})
 

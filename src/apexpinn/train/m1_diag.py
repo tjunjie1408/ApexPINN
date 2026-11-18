@@ -1,11 +1,11 @@
-"""Exploratory M1 diagnostics (PLAN T5 method declarations, `M1` exploratory diagnostics).
+"""Exploratory M1 diagnostics.
 
 The runs test five candidate causes of the v1 M1 failure (k_c collapsed on 10 of 10 main fits, and biased
 low in S1a with true states observed): (a) a longer budget, (b) the physics weight, (c) a bounded latent
 h = tanh(tau * n_h), (d) a no-network least-squares check that fits k_c and rho_c directly from the true
 ODE states and rates, and (e) network smoothing and collocation resolution (n_colloc 128 or m1_width 128).
 Each variant is the v1 M1 setup of full_config with one change, at seed 0 (seed 1 optional) and noise
-0.05 s. The runs are exploratory: they are not S1b evidence, they change no v1 or v2 result or label, and
+0.05 s. These exploratory runs preserve the original recovery results and labels and
 no M1 method change is declared from them. Records go to experiments/s1_m1_diag/<variant>/, one folder per
 variant, so they never mix with the S1 records in experiments/s1/; the report is reports/s1_m1_diag.md
 (apexpinn.eval.m1_diag_report).
@@ -33,7 +33,7 @@ from apexpinn.physics.residuals import (
     thermal_residual,
     wear_residual,
 )
-from apexpinn.train.s1_study import (
+from apexpinn.train.identifiability_study import (
     DEFAULT_DECISIONS,
     Log,
     Runner,
@@ -53,7 +53,7 @@ DIAG_OUT_DIR = "experiments/s1_m1_diag"
 DIAG_REPORT = "reports/s1_m1_diag.md"
 DIAG_NOISE = 0.05
 DEFAULT_SEEDS = (0,)
-V1_OUT_DIR = "experiments/s1"  # the frozen S1b v1 records, read as the baseline row of the report
+V1_OUT_DIR = "experiments/s1"  # frozen baseline records for the report
 
 
 def _budget_20k(cfg: StudyConfig) -> StudyConfig:

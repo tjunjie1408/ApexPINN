@@ -2,10 +2,30 @@
 
 ## Current selection
 
-The pending selected job is M2/F6/mid/main. M2/mid artifacts through F5 are already imported and
-reviewed locally. Use the [notebook index](../README.md) to choose the current route. Kaggle is the
-latest prepared alternative; the Colab L4/Drive route remains available if explicitly selected.
+The [H2 F1 pilot](circuit_validation_pilot_v1.ipynb) follows the user's M1/B1/B3, 80-slot choice and explicit
+B1 stop/preserve policy. See its [declared execution guide](../../docs/circuit_validation_pilot_v1.md). The ready
+notebook pins a separate sealed ZIP and defaults to preflight with no fits; later phases require
+explicit user selection. Nothing has been uploaded, launched or trained by this preparation.
+
+The new [H2 planning notebook](circuit_validation_v1.ipynb) and [handoff guide](../../docs/circuit_validation_run.md)
+are prepared locally. The ready handoff copy pins its input ZIP hash. Default plan mode requires no
+GPU or dependency installation, and this unsealed input bundle refuses H2 fitting. Scope/budget,
+B1 interruption policy and a separate execution seal remain pending. No H2 notebook has been run
+or uploaded by this preparation.
+
+Original M2/mid artifacts through F6, the F2/F5 anchor pilot and the v2 F1/F3/F4/F6 extension
+are imported and reviewed. The [six-fold saved-results review](../../docs/anchor_sixfold_review.md)
+needs no new Colab execution. Conditional calibration and the remaining scientific gates stay open.
+The [v2 notebook](quality_anchor_extension_v2.ipynb) preserves the completed execution route and
+user-approved F4/C5 h3/h5 exception. The original [v1 notebook](quality_anchor_extension_v1.ipynb)
+remains blocked and preserved. Use the [notebook index](../README.md) to distinguish historical routes.
 Do not rerun completed folds or the clean-calibration pilot as routine notebook setup.
+
+The separate [saved-model F3 anchor calibration](anchor_calibration_f3_v1.ipynb) is now complete
+and verified in its declared F3/h5 scope. Its [execution guide](../../docs/anchor_calibration_f3_run.md)
+retains the original bounded-preflight/resume route. Saved weights were reused without neural
+training. Keep the completed run and its interrupted-attempt lineage; no repeat is needed as setup.
+The [status page](../../docs/status.md) distinguishes this result from the remaining scientific gates.
 
 ## Historical M1/F1 handoff and recovered M2/F1 result
 
@@ -23,19 +43,7 @@ Training and restart commands use `apexpinn.cloud.process` to preserve stdout/st
 exit records in `MyDrive/apexpinn/logs/RUN_ID/`. Checkpoint steps also appear in this log. A failed
 command prints its process-record path. Each invocation receives new log files.
 
-Prepare a separately versioned update from saved artifacts with a small file-packaging command:
-
-```powershell
-uv --no-cache run --no-sync python scripts/prepare_colab_patch.py `
-  --recovery data/colab_imports/t13_run01_checkpoint_01_report_with_s4/review.json `
-  --original-run data/colab_imports/t13_cloud_v1_run01_checkpoint_01 `
-  --out data/colab_exports/NEW_HANDOFF --tag NEW_VERSION
-```
-
-Use lowercase letters, digits, underscore or hyphen for the version. Existing handoff directories
-are refused. Upload the generated notebook, update ZIP and receipt to Drive inputs. This command
-copies source and saved forecasts. Model execution and long compute tasks require Colab and a
-separate user order. H2 and the remaining scientific T13 work follow the recorded project plan.
+The historical Colab source overlay is retained in its verified input bundle.
 
 Use [train_folds.ipynb](train_folds.ipynb) on a Google-hosted GPU. The agent prepares code and reviews
 returned artifacts locally. The user launches every training cell. No local CPU/GPU/WSL fitting,
@@ -243,3 +251,11 @@ uv run --no-sync python scripts/diagnose_m1.py --render-only `
 Recovery verifies each fit/batch identity and the offset/shape arithmetic before rendering. Its
 `RECOVERED_DIAGNOSTIC_COMPLETE` receipt retains the original failed exit. It does not convert that
 process into a successful execution or replace any forecast score.
+
+## Quality and anchoring inference pilot
+
+For the separate prepared anchor comparison, use [quality_anchor_v1.ipynb](quality_anchor_v1.ipynb)
+and [its method/workflow](../../docs/quality_anchor_v1.md). It reuses original F2/F5 M2/B0 models
+with no new fits. Put the prepared input ZIP in Drive `apexpinn/inputs`, paste its receipt SHA-256,
+and keep the same RUN_ID for resume. The first segment defaults to 20 new paired origins;
+PARTIAL is not completion. Real hosted replay and alternative scores remain NOT RUN.

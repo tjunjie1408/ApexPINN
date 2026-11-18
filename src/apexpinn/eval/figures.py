@@ -39,7 +39,7 @@ import scipy.stats
 from apexpinn.contracts import load_decisions
 from apexpinn.physics.identifiability import Interval, likelihood_interval
 from apexpinn.physics.residuals import COMPOUNDS
-from apexpinn.train.s1_study import (
+from apexpinn.train.identifiability_study import (
     GROUPS,
     MISSPEC_STUDY_VARIANTS,
     MODELS,
@@ -191,7 +191,7 @@ def deviance_at_truth(sse_truth: float, sse_min: float, n_obs: int) -> float:
 
 
 def coord_to_natural(group: str, coord: float) -> float:
-    """Profile coordinate to natural units, as s1_study._to_natural: logistic for h_opt, exp otherwise."""
+    """Convert profile coordinates to natural units with the inverse log or logit transform."""
     if group == "h_opt":
         return float(1.0 / (1.0 + np.exp(-coord)))
     return float(np.exp(coord))
@@ -345,7 +345,7 @@ def derived_numbers(profile_record: Record) -> dict[str, Any]:
 def o6_tolerance(decisions_path: str | Path) -> dict[str, float]:
     """O6 recovery tolerance per group ('rho', 'k') from the decisions file, as fractions.
 
-    The parameter-to-group mapping is s1_study.O6_NAMES, the one the study itself uses.
+    The parameter-to-group mapping is identifiability_study.O6_NAMES, the one the study itself uses.
     """
     raw = dict(load_decisions(Path(decisions_path)).synthetic.get("tolerance") or {})
     return {O6_NAMES[k]: float(v) for k, v in raw.items() if k in O6_NAMES}

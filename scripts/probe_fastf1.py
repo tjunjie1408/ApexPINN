@@ -1,4 +1,4 @@
-"""FastF1 data probe for PLAN T6: availability, missingness, download size, load time, O2 proxy comparison.
+"""Measure FastF1 session availability, missingness, download cost and energy proxies.
 
 Runs locally and needs network access. FastF1 downloads about 100 MB per race into .fastf1_cache/. Example:
 

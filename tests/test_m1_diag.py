@@ -13,10 +13,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from apexpinn.eval.identifiability_report import M1_DIAG_DECLARATION, MODEL_SELECTION_DECISION, stalled
 from apexpinn.eval.m1_diag_report import DIAG_BANNER, HEADER, render_m1_diag_report
-from apexpinn.eval.s1_report import M1_DIAG_DECLARATION, P1_DECISION_SENTENCE, stalled
 from apexpinn.models.pinn import LATENT_MODES, PINN, TAU_SCALE
 from apexpinn.models.stints import CTX_DIM
+from apexpinn.train.identifiability_study import RunSpec, config_hash, full_config, gated_names
 from apexpinn.train.m1_diag import (
     DIAG_OUT_DIR,
     DIAG_REPORT,
@@ -27,7 +28,6 @@ from apexpinn.train.m1_diag import (
     summary_line,
     variant_config,
 )
-from apexpinn.train.s1_study import RunSpec, config_hash, full_config, gated_names
 
 REPO = Path(__file__).resolve().parents[1]
 RUN_M1_DIAG = REPO / "scripts" / "run_m1_diag.py"
@@ -232,7 +232,7 @@ def test_render_m1_diag_report_shows_banner_declaration_missing_rows_and_the_r2_
     )
     assert f"> {DIAG_BANNER}" in text
     assert f"- {M1_DIAG_DECLARATION}" in text
-    assert P1_DECISION_SENTENCE in text
+    assert MODEL_SELECTION_DECISION in text
     assert "\u2014" not in text
     stall = HEADER.index("R2 stall flag")
     base = _cells(text, "baseline v1")

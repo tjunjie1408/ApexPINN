@@ -1,4 +1,4 @@
-"""Source-backed T13 diagnostics and collection. Reading completed results never fits a model."""
+"""Collect diagnostics and evaluation results from saved physics-model runs."""
 
 from __future__ import annotations
 

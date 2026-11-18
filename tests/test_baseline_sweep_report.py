@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from apexpinn.eval.g1_report import (
-    build_g1_report,
+from apexpinn.eval.baseline_sweep_report import (
+    build_baseline_sweep_report,
     read_study_for_review,
     review_complete,
     summarize_study,
@@ -51,7 +51,7 @@ def test_fixture_study_never_passes_real_gate(tmp_path):
     )
     summary = summarize_study(receipt, source="explicit crafted fixture", source_hash="fixture")
     assert not summary["complete"] and "not real development evaluation" in summary["errors"]
-    report = build_g1_report({"studies": {"mid": summary}}, source="test fixture review")
+    report = build_baseline_sweep_report({"studies": {"mid": summary}}, source="test fixture review")
     assert "G1: **NOT ESTABLISHED**" in report
     assert "NOT ESTABLISHED" in report
     assert len(summary["origin_counts_by_fold"]) == 4

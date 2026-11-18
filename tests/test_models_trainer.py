@@ -654,7 +654,7 @@ def test_git_commit_follows_worktree_commondir(tmp_path):
     strict=True,
     reason="Wall 17 (RECORD.md sections 4, 7a): M1 biases k_c low even with true states observed",
 )
-def test_s1a_recovers_k_and_rho_with_states_observed(x64):
+def test_recovers_k_and_rho_with_states_observed(x64):
     ds = make_synthetic_dataset(jax.random.key(1))
     batch = batch_from_synthetic(ds, observe_states=True)
     model = PINN.init(jax.random.key(2), width=32, depth=2)  # starts from default_physics(), not the truth

@@ -1,10 +1,4 @@
-"""S1 report builder: S1b recovery, S1c labels, S1d misspecification criteria, wall time, P1 evidence.
-
-See PRD.md section 6.4 (S1b-S1d) and section 8 (pivot ladder), GLOSSARY.md section 6 (labels), and
-PLAN.md T5 (pass criteria and the 'Method declarations' block). The report reads the run records written
-by apexpinn.train.s1_study and applies the declared rules mechanically. It never decides P1: the P1 section
-lists trigger evidence only, and the decision is the user's, recorded in experiments/pivots.md.
-"""
+"""Summarize parameter recovery, uncertainty and model-selection evidence from frozen records."""
 
 from __future__ import annotations
 
@@ -17,7 +11,7 @@ from typing import Any
 
 from apexpinn.physics.identifiability import SHAPE_LABELS, identifiability_label
 from apexpinn.physics.synthetic import MISSPEC_VARIANTS
-from apexpinn.train.s1_study import (
+from apexpinn.train.identifiability_study import (
     V1_MODELS,
     RunSpec,
     StudyConfig,
@@ -37,16 +31,16 @@ __all__ = [
     "M2_V2_DECLARATION",
     "MISSPEC_CRITERIA_V1",
     "MISSPEC_READING_V1",
-    "P1_DECISION_SENTENCE",
+    "MODEL_SELECTION_DECISION",
     "R2_DECLARATION",
-    "S1B_V1_FREEZE",
-    "S1C_SOLVER_DECLARATIONS",
+    "FROZEN_RECOVERY_DECLARATION",
+    "PROFILE_SOLVER_DECLARATIONS",
     "at_bound_points",
     "classify",
     "evaluate_misspec",
     "failed_points",
     "load_records",
-    "p1_evidence",
+    "model_selection_evidence",
     "render_report",
     "stalled",
     "unconverged_points",
@@ -56,7 +50,7 @@ __all__ = [
 Records = Mapping[str, Mapping[str, Any]]
 Labels = Mapping[tuple, Mapping[str, Any]]
 
-# PLAN T5 misspecification pass criteria, verbatim (declared before running).
+# Frozen misspecification pass criteria, verbatim (declared before running).
 MISSPEC_CRITERIA_V1 = (
     "Every parameter labeled identifiable in `S1c` stays within 1.5× its `O6` tolerance "
     "(`ρ_c` 22.5%, `k_c` 37.5%) on all 3 seeds, except where criterion 4 predicts a shift.",
@@ -69,7 +63,7 @@ MISSPEC_CRITERIA_V1 = (
     "`wrong_phi`: the recovered `ρ_c` shift relative to the well-specified run with the same seed "
     "is within 30% of `φ_used − φ_true` for each compound.",
 )
-# PLAN T5 method declarations that clarify the misspecification criteria, verbatim.
+# Method declarations that clarify the misspecification criteria, verbatim.
 MISSPEC_READING_V1 = (
     '**Reading of the misspecification criteria**: in criterion 1, "except where criterion 4 '
     'predicts a shift" means `ρ_c` under `wrong_phi` is judged by criterion 4 only, while `k_c` '
@@ -109,7 +103,7 @@ MISSPEC_READING_V1 = (
     "the `M1` and profile runs, and adds the `M2` runs once every main-study `M2` fit has finished. A "
     "failing `M2` fit never blocks the mandatory `M1` runs.",
 )
-# PLAN T5 method declaration of the mechanical R2 indicator, verbatim.
+# Method declaration of the mechanical R2 indicator, verbatim.
 R2_DECLARATION = (
     "**R2 indicator for P1** (mechanical, not the decision): an `M1` fit stalls when its objective "
     "fell by less than 1% over the last 20% of logged steps while its residual ratio stayed at or "
@@ -118,8 +112,8 @@ R2_DECLARATION = (
     "seeds exist. `M1` and `M2` recovery and the final normalized loss terms are shown as context. "
     "The `R4` remedies and the tuning budget of `PRD §8` are not checked by code."
 )
-# PLAN T5 method declarations of the S1c optimizer box and failed ODE solves, verbatim.
-S1C_SOLVER_DECLARATIONS = (
+# Method declarations of the profile likelihood optimizer box and failed ODE solves, verbatim.
+PROFILE_SOLVER_DECLARATIONS = (
     "**Optimizer box for `S1c`** (added 2026-11-01 after the first smoke run stopped on `max_steps` in "
     "two profile runs, before any full-config result was read): the MLE and every profile solve keep each "
     "free coordinate inside a box: `k_c` [0.01, 10], `ρ_c` [0.002, 2], `γ_c` [0.1, 60], `h_opt,c` "
@@ -142,7 +136,7 @@ S1C_SOLVER_DECLARATIONS = (
     "unconverged points. Reason: a failed point gives no evidence, and reading it as unbounded can only "
     "make a profile look flatter than it is, never sharper.",
 )
-# PLAN T5 method declaration of interval method v2, verbatim.
+# Method declaration of interval method v2, verbatim.
 INTERVAL_V2_DECLARATION = (
     "**Interval method v2** (declared 2026-11-01, after the seed 0, noise 0.05 s profile was read and "
     "before any other profile run was read; the re-solved bracket fallback added after review v1 of this "
@@ -166,15 +160,15 @@ INTERVAL_V2_DECLARATION = (
     "6 of 13 seed 0 intervals missed the truth."
 )
 INTERVAL_METHODS = {"v2_refined": "v2 refined", "v1_linear": "v1 linear"}
-# PLAN T5 method declaration freezing the S1b v1 outcome, verbatim.
-S1B_V1_FREEZE = (
+# Method declaration freezing the parameter recovery v1 outcome, verbatim.
+FROZEN_RECOVERY_DECLARATION = (
     "**S1b v1 outcome** (declared 2026-11-01, after all 20 main fits under the v1 declarations were "
     "read): the S1b recovery outcome under the v1 method declarations is final as read: `M1` recovered "
     "on 0 of 10 main fits and `M2` on 5 of 10. The v1 run records in `experiments/s1/` are kept, never "
     "overwritten or relabeled, and the report keeps showing them. Later method versions are reported "
     "alongside v1 and never replace it."
 )
-# PLAN T5 method declaration of M2 v2 (multi-start), verbatim.
+# Method declaration of M2 v2 (multi-start), verbatim.
 M2_V2_DECLARATION = (
     "**`M2` v2, multi-start** (declared 2026-11-01, after the v1 `M2` results were read; a post-hoc "
     "method version reported alongside v1, never in place of it; the R1 trigger basis added after "
@@ -194,10 +188,10 @@ M2_V2_DECLARATION = (
     "S1c labels are computed for `M2` and `M2v2` separately; the R1 trigger and the R2 indicator read "
     "only the v1 models (`M1` and `M2` v1), and the `M2` misspecification decision keeps using `M2` v1."
 )
-MODEL_METHOD = {"M1": "v1", "M2": "v1", "M2v2": "v2"}  # S1b method version per fit model tag
+MODEL_METHOD = {"M1": "v1", "M2": "v1", "M2v2": "v2"}  # parameter recovery method version per fit model tag
 # M2v2 start 0 repeats the v1 M2 fit; a relative residual-ratio gap above this flags drift (check only).
 START0_RTOL = 1e-6
-# PLAN T5 method declaration of the exploratory M1 diagnostics, verbatim.
+# Method declaration of the exploratory M1 diagnostics, verbatim.
 M1_DIAG_DECLARATION = (
     "**`M1` exploratory diagnostics** (declared 2026-11-01, after the v1 `M1` results were read; causes "
     "(d) and (e) added after the S1a slow test failure, before any diagnostic was run): runs in "
@@ -213,7 +207,7 @@ M1_DIAG_DECLARATION = (
     "`experiments/pivots.md`."
 )
 M1_DIAG_REPORT = "reports/s1_m1_diag.md"  # generated by scripts/run_m1_diag.py
-REALISTIC_NOISE_S = 0.15  # PLAN T5 method declarations: realistic noise for the P1 trigger (Assumed)
+REALISTIC_NOISE_S = 0.15  # Method declarations: realistic noise for the P1 trigger (Assumed)
 E5_REL_EIGENVALUE = 1e-6  # PLAN section 2, E5
 RESIDUAL_RATIO_FLAG = 1.2  # criterion 3: residual RMS at least 20% above noise_s
 STALL_OBJECTIVE_DROP = 0.01  # R2 indicator: objective fell by less than 1% over the last 20% of the log
@@ -221,7 +215,7 @@ CRIT1_FACTOR = 1.5
 CRIT4_REL_TOL = 0.3
 VISIBLE_MISFIT = ("piecewise_wear", "traffic")
 OUTCOMES = ("pass", "fail", "not_applicable", "governed_by_criterion_4", "missing")
-P1_DECISION_SENTENCE = "The P1 decision is made by the user in `experiments/pivots.md`."
+MODEL_SELECTION_DECISION = "The P1 decision is made by the user in `experiments/pivots.md`."
 SMOKE_BANNER = (
     "> **Smoke config.** These runs only check that the pipeline works end to end (one seed, one "
     "noise level, short training, small grids). Smoke numbers do not answer S1."
@@ -302,7 +296,7 @@ def _per_point(entry: Mapping[str, Any] | None, key: str) -> list | None:
 def failed_points(entry: Mapping[str, Any] | None) -> int | None:
     """Number of failed profile points (no finite ODE-likelihood value after the start) of one profile entry.
 
-    Failed points have no deviance (PLAN T5 method declarations). None when the entry stores no per-point
+    Failed points have no deviance. None when the entry stores no per-point
     failed flags (records from before profile method version 2) or their count differs from the grid.
     """
     failed = _per_point(entry, "failed")
@@ -310,16 +304,16 @@ def failed_points(entry: Mapping[str, Any] | None) -> int | None:
 
 
 def at_bound_points(entry: Mapping[str, Any] | None) -> int | None:
-    """Number of profile points with a free coordinate on the S1C_BOUNDS box edge, or None if not stored."""
+    """Count profile points with a free coordinate on a box edge, when recorded."""
     at_bound = _per_point(entry, "at_bound")
     return None if at_bound is None else sum(bool(names) for names in at_bound)
 
 
-# --- S1c labels ---
+# --- profile likelihood labels ---
 
 
 def classify(records: Records, cfg: StudyConfig) -> dict[tuple, dict[str, Any]]:
-    """S1c labels keyed by (parameter, noise_s rounded to 1e-6, basis).
+    """profile likelihood labels keyed by (parameter, noise_s rounded to 1e-6, basis).
 
     basis is the model ('M1', 'M2', 'M2v2') for parameters with an O6 tolerance, whose label combines
     recovery of that model on every seed with the profile shapes; it is 'profile' for gamma_c, h_opt_c and
@@ -369,7 +363,7 @@ def classify(records: Records, cfg: StudyConfig) -> dict[tuple, dict[str, Any]]:
     return labels
 
 
-# --- S1d criteria ---
+# --- model misspecification criteria ---
 
 
 def _aggregate(outcomes: Sequence[str]) -> str:
@@ -523,7 +517,7 @@ def _criterion_4(cfg, records, model, fits, fit_ids, silent) -> dict[str, Any]:
 
 
 def evaluate_misspec(records: Records, labels: Labels, cfg: StudyConfig) -> dict[str, Any]:
-    """Outcomes of the four PLAN T5 misspecification criteria per variant and model, plus silent failures.
+    """Outcomes of the four Frozen misspecification criteria per variant and model, plus silent failures.
 
     Outcomes are 'pass', 'fail', 'not_applicable', 'governed_by_criterion_4' (rho_c under wrong_phi in
     criterion 1) or 'missing'. labels come from classify on the main study. silent_failures lists every
@@ -701,7 +695,7 @@ def _e5(records: Records, cfg: StudyConfig) -> dict[str, Any]:
     return {"status": status, "noise_s": low, "threshold": E5_REL_EIGENVALUE, "rows": rows}
 
 
-def p1_evidence(records: Records, labels: Labels, cfg: StudyConfig) -> dict[str, Any]:
+def model_selection_evidence(records: Records, labels: Labels, cfg: StudyConfig) -> dict[str, Any]:
     """Mechanical checks of the PRD section 8 P1 triggers (R1, R2) and premise E5. Never the decision."""
     return {"r1": _r1(labels, cfg), "r2": _r2(records, cfg), "e5": _e5(records, cfg), "note": MECHANICAL}
 
@@ -780,7 +774,7 @@ def _recovery_section(records: Records, cfg: StudyConfig) -> list[str]:
     lines += [
         "Declared S1b method versions (PLAN T5 method declarations, verbatim):",
         "",
-        f"- {S1B_V1_FREEZE}",
+        f"- {FROZEN_RECOVERY_DECLARATION}",
         f"- {M2_V2_DECLARATION}",
         "",
     ]
@@ -1053,7 +1047,7 @@ def _identifiability_section(records: Records, labels: Labels, cfg: StudyConfig)
         "",
         "Smallest relative eigenvalue (eigenvalue / largest) of J^T J at the ODE-likelihood MLE, and "
         "the three largest loadings of its eigenvector (the least resolved direction). MLE at box edge "
-        "lists the MLE coordinates on an edge of the optimizer box (`S1C_BOUNDS`). `Observed`.",
+        "lists the MLE coordinates on an edge of the optimizer box (`PROFILE_PARAMETER_BOUNDS`). `Observed`.",
         "",
         *_spectrum_table(records, cfg),
         "",
@@ -1087,7 +1081,7 @@ def _identifiability_section(records: Records, labels: Labels, cfg: StudyConfig)
         "Declared treatment of the optimizer box and failed ODE solves (PLAN T5 method declarations, "
         "verbatim):",
         "",
-        *[f"- {text}" for text in S1C_SOLVER_DECLARATIONS],
+        *[f"- {text}" for text in PROFILE_SOLVER_DECLARATIONS],
         "",
     ]
     return lines
@@ -1218,13 +1212,13 @@ def _wall_time_section(records: Records, decision: Mapping[str, Any]) -> list[st
     ]
 
 
-def _p1_section(evidence: Mapping[str, Any]) -> list[str]:
+def _model_selection_section(evidence: Mapping[str, Any]) -> list[str]:
     r1, r2, e5 = evidence["r1"], evidence["r2"], evidence["e5"]
     lines = [
         "## P1 trigger evidence",
         "",
         "These are mechanical trigger checks against PRD section 8, not the decision. "
-        f"{P1_DECISION_SENTENCE} Realistic noise for R1 is {REALISTIC_NOISE_S:g} s (`Assumed`, PLAN "
+        f"{MODEL_SELECTION_DECISION} Realistic noise for R1 is {REALISTIC_NOISE_S:g} s (`Assumed`, PLAN "
         "T5 method declarations).",
         "",
         "- **R0 (plan)**: the default rung. It stays unless the user moves to R1 or R2.",
@@ -1288,7 +1282,7 @@ def _missing_section(records: Records, cfg: StudyConfig, decision: Mapping[str, 
 
 def _how_to_run(cfg: StudyConfig) -> list[str]:
     flag = f"--config {cfg.name}" if cfg.name in ("smoke", "full") else "--config <smoke|full>"
-    cmd = f"uv run python scripts/run_s1.py {flag}"
+    cmd = f"uv run python scripts/run_identifiability.py {flag}"
     first_profile = next(s.run_id for s in plan_runs(cfg, "main") if s.kind == "profile")
     return [
         "## How to run",
@@ -1314,16 +1308,17 @@ def _how_to_run(cfg: StudyConfig) -> list[str]:
 
 
 def render_report(records: Records, cfg: StudyConfig) -> str:
-    """Markdown report of the S1 study from the run records (load_records)."""
+    """Markdown report of the identifiability study from the run records (load_records)."""
     labels = classify(records, cfg)
     decision = m2_misspec_decision(cfg, records)
     misspec = evaluate_misspec(records, labels, cfg)
-    evidence = p1_evidence(records, labels, cfg)
+    evidence = model_selection_evidence(records, labels, cfg)
     lines = [f"# S1 identifiability study (PLAN T5), {cfg.name} config", ""]
     if cfg.name == "smoke":
         lines += [SMOKE_BANNER, ""]
     lines += [
-        f"Built from {len(records)} run records in `{cfg.out_dir}/` by `apexpinn.eval.s1_report`. "
+        f"Built from {len(records)} run records in `{cfg.out_dir}/` by "
+        "`apexpinn.eval.identifiability_report`. "
         "Every number is `Observed`, read from the record named by its run id. Labels and criterion "
         "outcomes apply the rules declared in PLAN T5 to those numbers. Config: "
         f"{cfg.n_stints} stints, compounds {list(cfg.compounds)}, seeds {list(cfg.seeds_main)}, "
@@ -1334,7 +1329,7 @@ def render_report(records: Records, cfg: StudyConfig) -> str:
     lines += _identifiability_section(records, labels, cfg)
     lines += _misspec_section(misspec, cfg)
     lines += _wall_time_section(records, decision)
-    lines += _p1_section(evidence)
+    lines += _model_selection_section(evidence)
     lines += _missing_section(records, cfg, decision)
     lines += _how_to_run(cfg)
     return "\n".join(lines)

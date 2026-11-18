@@ -218,15 +218,18 @@ def run_clean(
     plan = split_plan(decisions, fold)
     if phi_label not in ("low", "mid", "high") or decisions.status != "frozen":
         raise ValueError("frozen decisions and a declared phi required")
-    g0_path = Path("experiments/g0_development_20261103/acceptance.json")
-    g1_path = Path("experiments/g1_real_20261103/acceptance.json")
-    g0, g1 = json.loads(g0_path.read_text()), json.loads(g1_path.read_text())
+    data_acceptance_path = Path("experiments/g0_development_20261103/acceptance.json")
+    baseline_acceptance_path = Path("experiments/g1_real_20261103/acceptance.json")
+    data_acceptance, baseline_acceptance = (
+        json.loads(data_acceptance_path.read_text()),
+        json.loads(baseline_acceptance_path.read_text()),
+    )
     manifest_path = gold_root / f"phi_{phi_label}" / "manifest.json"
     payload = manifest_path.parent / "F1/laps.parquet"
     if (
-        digest(config) != g0["instrument"]["current_config_sha256"]
-        or g1["conditions"]["G1"] != "PASS"
-        or digest(manifest_path) != g0["phi"][phi_label]["gold_manifest_sha256"]
+        digest(config) != data_acceptance["instrument"]["current_config_sha256"]
+        or baseline_acceptance["conditions"]["G1"] != "PASS"
+        or digest(manifest_path) != data_acceptance["phi"][phi_label]["gold_manifest_sha256"]
     ):
         raise ValueError("frozen G0/G1/config inputs do not agree")
     expected = json.loads(manifest_path.read_text())["folds"]["F1"]["files"]["laps.parquet"]["sha256"]
@@ -243,8 +246,8 @@ def run_clean(
         "config_sha256": digest(config),
         "gold_sha256": expected,
         "source_sha256": sources,
-        "G0_sha256": digest(g0_path),
-        "G1_sha256": digest(g1_path),
+        "G0_sha256": digest(data_acceptance_path),
+        "G1_sha256": digest(baseline_acceptance_path),
         "plan": plan,
         "phi_label": phi_label,
         "devices": [str(d) + ":" + d.device_kind for d in jax.devices()],

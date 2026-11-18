@@ -11,28 +11,28 @@ import numpy as np
 import pytest
 
 from apexpinn.contracts import FOUR_FIELDS, STATUSES, MetricRecord
-from apexpinn.eval.s1_report import (
+from apexpinn.eval.identifiability_report import (
+    FROZEN_RECOVERY_DECLARATION,
     INTERVAL_V2_DECLARATION,
     M1_DIAG_DECLARATION,
     M2_V2_DECLARATION,
     MISSPEC_CRITERIA_V1,
     MISSPEC_READING_V1,
-    P1_DECISION_SENTENCE,
+    MODEL_SELECTION_DECISION,
+    PROFILE_SOLVER_DECLARATIONS,
     R2_DECLARATION,
-    S1B_V1_FREEZE,
-    S1C_SOLVER_DECLARATIONS,
     at_bound_points,
     classify,
     evaluate_misspec,
     failed_points,
     load_records,
-    p1_evidence,
+    model_selection_evidence,
     render_report,
     unconverged_points,
     write_report,
 )
 from apexpinn.physics.identifiability import (
-    S1C_BOUNDS,
+    PROFILE_PARAMETER_BOUNDS,
     ProfilePointError,
     ProfileResult,
     RefinedSide,
@@ -41,8 +41,8 @@ from apexpinn.physics.identifiability import (
     sample_prior_physics,
 )
 from apexpinn.physics.synthetic import MISSPEC_VARIANTS, default_theta_true
-from apexpinn.train import s1_study
-from apexpinn.train.s1_study import (
+from apexpinn.train import identifiability_study
+from apexpinn.train.identifiability_study import (
     RUN_STATUSES,
     RunSpec,
     build_fit_record,
@@ -120,7 +120,7 @@ def test_full_config_reads_o6_from_the_decisions_file():
 
 
 def test_full_config_follows_the_decisions_file(tmp_path):
-    text = (s1_study.REPO_ROOT / "configs" / "decisions_v1.yaml").read_text(encoding="utf-8")
+    text = (identifiability_study.REPO_ROOT / "configs" / "decisions_v1.yaml").read_text(encoding="utf-8")
     assert "n_seeds: 5" in text and "rho_c: 0.15" in text
     path = tmp_path / "decisions.yaml"
     path.write_text(text.replace("n_seeds: 5", "n_seeds: 3").replace("rho_c: 0.15", "rho_c: 0.2"), "utf-8")
@@ -265,19 +265,23 @@ def test_config_hash_tracks_the_generator_priors_and_key_folds(monkeypatch):
         RunSpec("misspec", "profile", None, "traffic", 0.05, 0),
     )
     base = {s: config_hash(cfg, s) for s in specs}
-    digest = s1_study.generator_digest()
-    assert len(digest) == 64 and digest == s1_study.generator_digest()
+    digest = identifiability_study.generator_digest()
+    assert len(digest) == 64 and digest == identifiability_study.generator_digest()
     with monkeypatch.context() as m:
-        m.setattr(s1_study, "generator_digest", lambda: "0" * 64)
+        m.setattr(identifiability_study, "generator_digest", lambda: "0" * 64)
         assert all(config_hash(cfg, s) != base[s] for s in specs)
     with monkeypatch.context() as m:
-        m.setitem(s1_study.PRIOR_RANGES, "k", (0.1, 2.0, "log"))
+        m.setitem(identifiability_study.PRIOR_RANGES, "k", (0.1, 2.0, "log"))
         assert all(config_hash(cfg, s) != base[s] for s in specs)
     with monkeypatch.context() as m:
-        m.setattr(s1_study, "PRIOR_FOLD", 999)
+        m.setattr(identifiability_study, "PRIOR_FOLD", 999)
         assert all(config_hash(cfg, s) != base[s] for s in specs)
     with monkeypatch.context() as m:
-        m.setitem(s1_study.MISSPEC_VARIANTS, "traffic", replace(MISSPEC_VARIANTS["traffic"], traffic_laps=2))
+        m.setitem(
+            identifiability_study.MISSPEC_VARIANTS,
+            "traffic",
+            replace(MISSPEC_VARIANTS["traffic"], traffic_laps=2),
+        )
         assert config_hash(cfg, specs[0]) == base[specs[0]] and config_hash(cfg, specs[1]) != base[specs[1]]
     assert {s: config_hash(cfg, s) for s in specs} == base
 
@@ -286,40 +290,44 @@ def test_profile_hash_tracks_the_optimizer_box_max_steps_and_method_version(monk
     cfg = smoke_config()
     fit = RunSpec("main", "fit", "M2", "well_specified", 0.05, 0)
     prof = RunSpec("main", "profile", None, "well_specified", 0.05, 0)
-    settings = s1_study._settings(cfg, prof)["profile"]
-    assert settings["method_version"] == s1_study.PROFILE_METHOD_VERSION == 3
-    assert settings["refine_xtol"] == s1_study.REFINE_XTOL == 1e-4  # interval method v2 (PLAN T5)
-    assert settings["refine_max_iter"] == s1_study.REFINE_MAX_ITER == 30
-    assert settings["bounds"] == {g: list(v) for g, v in sorted(S1C_BOUNDS.items())}
+    settings = identifiability_study._settings(cfg, prof)["profile"]
+    assert settings["method_version"] == identifiability_study.PROFILE_METHOD_VERSION == 3
+    assert (
+        settings["refine_xtol"] == identifiability_study.REFINE_XTOL == 1e-4
+    )  # interval method v2 (PLAN T5)
+    assert settings["refine_max_iter"] == identifiability_study.REFINE_MAX_ITER == 30
+    assert settings["bounds"] == {g: list(v) for g, v in sorted(PROFILE_PARAMETER_BOUNDS.items())}
     assert settings["max_steps"] == 4096  # ODEModel.max_steps class default
-    assert "profile" not in s1_study._settings(cfg, fit)
+    assert "profile" not in identifiability_study._settings(cfg, fit)
     fit_keys = {"schema", "spec", "n_stints", "compounds", "generator", "prior_ranges", "key_folds"}
-    assert set(s1_study._settings(cfg, fit)) == fit_keys | {"m2"}  # v1 fit hashes must not change
-    assert set(s1_study._settings(cfg, fit)["m2"]) == {"train", "weights", "rtol", "atol"}
+    assert set(identifiability_study._settings(cfg, fit)) == fit_keys | {
+        "m2"
+    }  # v1 fit hashes must not change
+    assert set(identifiability_study._settings(cfg, fit)["m2"]) == {"train", "weights", "rtol", "atol"}
     m1_fit = RunSpec("main", "fit", "M1", "well_specified", 0.05, 0)
-    assert set(s1_study._settings(cfg, m1_fit)) == fit_keys | {"m1"}
-    assert set(s1_study._settings(cfg, m1_fit)["m1"]) == {"width", "depth", "train", "weights"}
+    assert set(identifiability_study._settings(cfg, m1_fit)) == fit_keys | {"m1"}
+    assert set(identifiability_study._settings(cfg, m1_fit)["m1"]) == {"width", "depth", "train", "weights"}
     base = {s: config_hash(cfg, s) for s in (fit, prof)}
     with monkeypatch.context() as m:
-        m.setitem(s1_study.S1C_BOUNDS, "k", (0.01, 20.0))
+        m.setitem(identifiability_study.PROFILE_PARAMETER_BOUNDS, "k", (0.01, 20.0))
         assert config_hash(cfg, prof) != base[prof] and config_hash(cfg, fit) == base[fit]
     with monkeypatch.context() as m:
-        m.setattr(s1_study, "PROFILE_METHOD_VERSION", 2)
+        m.setattr(identifiability_study, "PROFILE_METHOD_VERSION", 2)
         assert config_hash(cfg, prof) != base[prof] and config_hash(cfg, fit) == base[fit]
     with monkeypatch.context() as m:
-        m.setattr(s1_study, "REFINE_XTOL", 1e-6)
+        m.setattr(identifiability_study, "REFINE_XTOL", 1e-6)
         assert config_hash(cfg, prof) != base[prof] and config_hash(cfg, fit) == base[fit]
     with monkeypatch.context() as m:
-        m.setattr(s1_study, "REFINE_MAX_ITER", 50)
+        m.setattr(identifiability_study, "REFINE_MAX_ITER", 50)
         assert config_hash(cfg, prof) != base[prof] and config_hash(cfg, fit) == base[fit]
     with monkeypatch.context() as m:
-        m.setattr(s1_study, "_ode_max_steps", lambda: 8192)
+        m.setattr(identifiability_study, "_ode_max_steps", lambda: 8192)
         assert config_hash(cfg, prof) != base[prof] and config_hash(cfg, fit) == base[fit]
     assert {s: config_hash(cfg, s) for s in (fit, prof)} == base
 
 
 def test_generator_digest_covers_the_residual_equations(tmp_path, monkeypatch):
-    sources = s1_study.generator_sources()
+    sources = identifiability_study.generator_sources()
     assert [p.name for p in sources] == ["synthetic.py", "residuals.py"]
     copies = []
     for path in sources:
@@ -327,22 +335,24 @@ def test_generator_digest_covers_the_residual_equations(tmp_path, monkeypatch):
         text = path.read_text(encoding="utf-8")
         copy.write_bytes(text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))  # CRLF copy
         copies.append(copy)
-    assert s1_study.source_digest(copies) == s1_study.generator_digest()  # line endings do not matter
+    assert (
+        identifiability_study.source_digest(copies) == identifiability_study.generator_digest()
+    )  # line endings do not matter
     copies[1].write_text(copies[1].read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
-    edited = s1_study.source_digest(copies)
-    assert edited != s1_study.generator_digest()
+    edited = identifiability_study.source_digest(copies)
+    assert edited != identifiability_study.generator_digest()
 
     cfg = smoke_config()
     spec = RunSpec("main", "fit", "M1", "well_specified", 0.05, 0)
     base = config_hash(cfg, spec)
     try:
         with monkeypatch.context() as m:
-            m.setattr(s1_study, "generator_sources", lambda: tuple(copies))
-            s1_study.generator_digest.cache_clear()
-            assert s1_study.generator_digest() == edited
+            m.setattr(identifiability_study, "generator_sources", lambda: tuple(copies))
+            identifiability_study.generator_digest.cache_clear()
+            assert identifiability_study.generator_digest() == edited
             assert config_hash(cfg, spec) != base
     finally:
-        s1_study.generator_digest.cache_clear()
+        identifiability_study.generator_digest.cache_clear()
     assert config_hash(cfg, spec) == base
 
 
@@ -357,13 +367,13 @@ V1_SEED0_HASHES = {
 }
 
 
-def test_v1_fit_config_hashes_match_the_frozen_s1_records():
+def test_fit_config_hashes_match_frozen_identifiability_records():
     """S1b v1 is frozen (PLAN T5): no later change may alter the config_hash of a v1 M1 or M2 main fit."""
     cfg = full_config()
     for run_id, stored in V1_SEED0_HASHES.items():
         model = "M1" if "_M1_" in run_id else "M2"
         assert config_hash(cfg, RunSpec("main", "fit", model, "well_specified", 0.05, 0)) == stored
-    folder = s1_study.REPO_ROOT / "experiments" / "s1"
+    folder = identifiability_study.REPO_ROOT / "experiments" / "s1"
     paths = sorted(folder.glob("main_fit_M1_*.json")) + sorted(folder.glob("main_fit_M2_*.json"))
     if not paths:
         pytest.skip("no v1 main fit records in experiments/s1")
@@ -383,20 +393,24 @@ def test_m2v2_settings_hash_and_run_ids_are_separate_from_m2_v1():
     m2 = RunSpec("main", "fit", "M2", "well_specified", 0.05, 0)
     v2 = RunSpec("main", "fit", "M2v2", "well_specified", 0.05, 0)
     assert v2.run_id == "main_fit_M2v2_well_specified_noise0.05_seed0" and v2.run_id != m2.run_id
-    settings = s1_study._settings(cfg, v2)
+    settings = identifiability_study._settings(cfg, v2)
     fit_keys = {"schema", "spec", "n_stints", "compounds", "generator", "prior_ranges", "key_folds"}
     assert set(settings) == fit_keys | {"m2v2"}
     block = settings["m2v2"]
     assert block["n_starts"] == 3 and block["selection"] == "min_final_scored_rms"
-    assert block["method_version"] == s1_study.M2_V2_METHOD_VERSION == 2
-    assert {k: block[k] for k in ("train", "weights", "rtol", "atol")} == s1_study._settings(cfg, m2)["m2"]
+    assert block["method_version"] == identifiability_study.M2_V2_METHOD_VERSION == 2
+    assert {k: block[k] for k in ("train", "weights", "rtol", "atol")} == identifiability_study._settings(
+        cfg, m2
+    )["m2"]
     assert config_hash(cfg, v2) != config_hash(cfg, m2)
     more = replace(cfg, m2v2_n_starts=4)
     assert config_hash(more, v2) != config_hash(cfg, v2) and config_hash(more, m2) == config_hash(cfg, m2)
     m1 = RunSpec("main", "fit", "M1", "well_specified", 0.05, 0)
     assert config_hash(more, m1) == config_hash(cfg, m1)
-    defaults = {f.name: f.default for f in fields(s1_study.StudyConfig)}
-    assert defaults["models_main"] == s1_study.V1_MODELS == ("M1", "M2")  # code defaulting to v1 stays v1
+    defaults = {f.name: f.default for f in fields(identifiability_study.StudyConfig)}
+    assert (
+        defaults["models_main"] == identifiability_study.V1_MODELS == ("M1", "M2")
+    )  # code defaulting to v1 stays v1
     assert defaults["m2v2_n_starts"] == 3
 
 
@@ -405,10 +419,12 @@ def test_m1_latent_is_hashed_only_when_not_the_default():
     m1 = RunSpec("main", "fit", "M1", "well_specified", 0.05, 0)
     m2 = RunSpec("main", "fit", "M2", "well_specified", 0.05, 0)
     assert cfg.m1_latent == "linear"
-    assert "latent" not in s1_study._settings(cfg, m1)["m1"]  # v1 M1 settings, so v1 hashes are unchanged
+    assert (
+        "latent" not in identifiability_study._settings(cfg, m1)["m1"]
+    )  # v1 M1 settings, so v1 hashes are unchanged
     assert config_hash(cfg, m1) == V1_SEED0_HASHES[m1.run_id]
     bounded = replace(cfg, m1_latent="tanh")
-    assert s1_study._settings(bounded, m1)["m1"]["latent"] == "tanh"
+    assert identifiability_study._settings(bounded, m1)["m1"]["latent"] == "tanh"
     assert config_hash(bounded, m1) != config_hash(cfg, m1)
     assert config_hash(bounded, m2) == config_hash(cfg, m2)
     assert config_hash(replace(cfg, m1_latent="linear"), m1) == config_hash(cfg, m1)
@@ -428,13 +444,13 @@ def test_run_fit_m1_builds_the_pinn_with_the_configured_latent(monkeypatch):
         seen.append(model.latent_mode)
         raise Stop
 
-    monkeypatch.setattr(s1_study, "dataset_for", lambda cfg_, spec_: None)
-    monkeypatch.setattr(s1_study, "batch_from_synthetic", lambda ds_: None)
-    monkeypatch.setattr(s1_study, "train", fake_train)
+    monkeypatch.setattr(identifiability_study, "dataset_for", lambda cfg_, spec_: None)
+    monkeypatch.setattr(identifiability_study, "batch_from_synthetic", lambda ds_: None)
+    monkeypatch.setattr(identifiability_study, "train", fake_train)
     spec = RunSpec("main", "fit", "M1", "well_specified", 0.05, 0)
     for mode in ("linear", "tanh"):
         with pytest.raises(Stop):
-            s1_study.run_fit(replace(smoke_config(), m1_latent=mode), spec)
+            identifiability_study.run_fit(replace(smoke_config(), m1_latent=mode), spec)
     assert seen == ["linear", "tanh"]
 
 
@@ -448,13 +464,13 @@ def test_select_start_picks_the_lowest_finite_rms_and_ties_to_the_lowest_index()
 
 
 def test_m2v2_starts_are_the_prior_draw_and_the_profile_mle_starts():
-    starts = s1_study.m2v2_starts(smoke_config(), 0)  # smoke: 2 starts
+    starts = identifiability_study.m2v2_starts(smoke_config(), 0)  # smoke: 2 starts
     assert len(starts) == 2
     expected = (prior_physics(0), sample_prior_physics(start_key(0, 1)))
     for got, want in zip(starts, expected, strict=True):
         for a, b in zip(jax.tree.leaves(got), jax.tree.leaves(want), strict=True):
             np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
-    assert len(s1_study.m2v2_starts(full_config(), 0)) == 3
+    assert len(identifiability_study.m2v2_starts(full_config(), 0)) == 3
 
 
 def test_run_fit_m2v2_selects_by_residual_rms_before_reading_the_truth(monkeypatch):
@@ -473,13 +489,19 @@ def test_run_fit_m2v2_selects_by_residual_rms_before_reading_the_truth(monkeypat
         log = SimpleNamespace(wall_time_s=next(wall), steps=[0, 1], objective=[2.0, 1.0], normalized={})
         return SimpleNamespace(noise_s=next(rms), physics=physics), log
 
-    real_select, real_truth = s1_study.select_start, s1_study.variant_truth
-    monkeypatch.setattr(s1_study, "dataset_for", lambda cfg_, spec_: ds)
-    monkeypatch.setattr(s1_study, "batch_from_synthetic", lambda ds_: SimpleNamespace(mask=np.ones(40)))
-    monkeypatch.setattr(s1_study, "_train_ode", fake_train_ode)
-    monkeypatch.setattr(s1_study, "select_start", lambda v: order.append("select") or real_select(v))
-    monkeypatch.setattr(s1_study, "variant_truth", lambda d, c: order.append("truth") or real_truth(d, c))
-    record = s1_study._jsonable(s1_study.run_fit(cfg, spec))
+    real_select, real_truth = identifiability_study.select_start, identifiability_study.variant_truth
+    monkeypatch.setattr(identifiability_study, "dataset_for", lambda cfg_, spec_: ds)
+    monkeypatch.setattr(
+        identifiability_study, "batch_from_synthetic", lambda ds_: SimpleNamespace(mask=np.ones(40))
+    )
+    monkeypatch.setattr(identifiability_study, "_train_ode", fake_train_ode)
+    monkeypatch.setattr(
+        identifiability_study, "select_start", lambda v: order.append("select") or real_select(v)
+    )
+    monkeypatch.setattr(
+        identifiability_study, "variant_truth", lambda d, c: order.append("truth") or real_truth(d, c)
+    )
+    record = identifiability_study._jsonable(identifiability_study.run_fit(cfg, spec))
     json.dumps(record, allow_nan=False)
     assert order == ["select", "truth"]  # the truth is read only after the start is selected
     diag = record["diagnostics"]
@@ -838,7 +860,7 @@ def test_build_fit_record_errors_flags_and_four_fields():
     for entry in record["records"]:
         MetricRecord(**entry)
         assert all(entry[name] for name in FOUR_FIELDS) and entry["status"] == "Observed"
-    json.dumps(s1_study._jsonable(record), allow_nan=False)
+    json.dumps(identifiability_study._jsonable(record), allow_nan=False)
 
     estimates["kappa"] = float("nan")
     broken = build_fit_record(
@@ -852,7 +874,10 @@ def test_build_fit_record_errors_flags_and_four_fields():
         wall_time_s={"fit": 1.0, "total": 2.0},
     )
     assert broken["status"] == "nonfinite" and broken["rel_error"]["kappa"] is None
-    assert json.loads(json.dumps(s1_study._jsonable(broken), allow_nan=False))["estimates"]["kappa"] is None
+    assert (
+        json.loads(json.dumps(identifiability_study._jsonable(broken), allow_nan=False))["estimates"]["kappa"]
+        is None
+    )
 
 
 def test_build_profile_record_status_and_records():
@@ -902,16 +927,16 @@ def _fake_profile_problem(monkeypatch, log_shift=None):
 
         return sse_fn, residual_fn, 100
 
-    monkeypatch.setattr(s1_study, "dataset_for", lambda cfg, spec: ds)
-    monkeypatch.setattr(s1_study, "batch_from_synthetic", lambda ds_: None)
-    monkeypatch.setattr(s1_study, "init_physics", lambda spec: truth)
-    monkeypatch.setattr(s1_study, "ode_least_squares", fake_least_squares)
+    monkeypatch.setattr(identifiability_study, "dataset_for", lambda cfg, spec: ds)
+    monkeypatch.setattr(identifiability_study, "batch_from_synthetic", lambda ds_: None)
+    monkeypatch.setattr(identifiability_study, "init_physics", lambda spec: truth)
+    monkeypatch.setattr(identifiability_study, "ode_least_squares", fake_least_squares)
 
 
 def test_run_profile_records_failed_points_and_keeps_running(x64, monkeypatch):
     _fake_profile_problem(monkeypatch)
     spec = RunSpec("main", "profile", None, "well_specified", 0.05, 0)
-    record = s1_study._jsonable(s1_study.run_profile(smoke_config(), spec))
+    record = identifiability_study._jsonable(identifiability_study.run_profile(smoke_config(), spec))
     json.dumps(record, allow_nan=False)
     assert record["status"] == "ok"
     mle = record["mle"]
@@ -990,7 +1015,7 @@ def test_profile_entry_uses_the_refined_interval_and_keeps_the_linear_one_as_sup
         bounds=[(-50.0, 50.0)] * 13,
         names=ThetaLayout.from_compounds(("C2", "C3", "C4")).names,
     )
-    linear = s1_study._profile_entry(prof, **common)
+    linear = identifiability_study._profile_entry(prof, **common)
     assert linear["interval_method"] == "v1_linear"
     assert "interval_linear" not in linear and "refinement" not in linear
     assert linear["interval"]["hi"] < 0.06 and linear["covers_truth"] is False
@@ -998,7 +1023,7 @@ def test_profile_entry_uses_the_refined_interval_and_keeps_the_linear_one_as_sup
     coarse = likelihood_interval(coord, deviance)
     refined_iv = replace(coarse, lo=float(np.log(0.042)), hi=float(np.log(0.0615)))
     refined = (refined_iv, _refined_side(refined_iv.lo, 7), _refined_side(refined_iv.hi, 8))
-    entry = s1_study._profile_entry(prof, **common, refined=refined)
+    entry = identifiability_study._profile_entry(prof, **common, refined=refined)
     assert entry["interval_method"] == "v2_refined"
     assert entry["interval"]["lo"] == pytest.approx(0.042)
     assert entry["interval"]["hi"] == pytest.approx(0.0615)
@@ -1009,16 +1034,16 @@ def test_profile_entry_uses_the_refined_interval_and_keeps_the_linear_one_as_sup
     assert hi["refined"] is True and hi["n_evals"] == 8 and hi["n_unconverged"] == 1
     assert hi["value"] == pytest.approx(0.0615)
     assert entry["refinement"]["lo"]["points"]["value"] == pytest.approx([0.042] * 7)
-    json.dumps(s1_study._jsonable(entry), allow_nan=False)
+    json.dumps(identifiability_study._jsonable(entry), allow_nan=False)
 
 
 def test_run_profile_keeps_the_mle_and_profiles_inside_the_optimizer_box(x64, monkeypatch):
-    """The free minimum of kappa (100) lies outside S1C_BOUNDS (kappa at most 30): the box must hold it."""
+    """The unconstrained kappa minimum exceeds the upper bound of 30."""
     _fake_profile_problem(monkeypatch, log_shift={"kappa": float(np.log(100.0))})
     spec = RunSpec("main", "profile", None, "well_specified", 0.05, 0)
-    record = s1_study._jsonable(s1_study.run_profile(smoke_config(), spec))
+    record = identifiability_study._jsonable(identifiability_study.run_profile(smoke_config(), spec))
     assert record["status"] == "ok"
-    kappa_hi = S1C_BOUNDS["kappa"][1]
+    kappa_hi = PROFILE_PARAMETER_BOUNDS["kappa"][1]
     mle = record["mle"]
     assert mle["values"]["kappa"] == pytest.approx(kappa_hi, rel=1e-8)
     assert mle["at_bound"] == ["kappa"]
@@ -1030,7 +1055,7 @@ def test_run_profile_keeps_the_mle_and_profiles_inside_the_optimizer_box(x64, mo
 def test_run_profile_errors_name_the_phase_and_keep_partial_results(x64, monkeypatch):
     _fake_profile_problem(monkeypatch)
     spec = RunSpec("main", "profile", None, "well_specified", 0.05, 0)
-    real_profile = s1_study.profile_likelihood
+    real_profile = identifiability_study.profile_likelihood
     i_k = ThetaLayout.from_compounds(smoke_config().compounds).names.index("k_c[C2]")
 
     def failing_profile(loss_fn, theta_hat, index, grid, **kwargs):
@@ -1039,9 +1064,9 @@ def test_run_profile_errors_name_the_phase_and_keep_partial_results(x64, monkeyp
             raise ProfilePointError("profile of index 0 failed at grid point 4 (value 1): boom", result)
         return result
 
-    monkeypatch.setattr(s1_study, "profile_likelihood", failing_profile)
-    with pytest.raises(s1_study.ProfileRunError) as info:
-        s1_study.run_profile(smoke_config(), spec)
+    monkeypatch.setattr(identifiability_study, "profile_likelihood", failing_profile)
+    with pytest.raises(identifiability_study.ProfileRunError) as info:
+        identifiability_study.run_profile(smoke_config(), spec)
     exc = info.value
     assert str(exc).startswith("run_profile failed in phase profile for k_c[C2]: ProfilePointError: ")
     assert isinstance(exc.__cause__, ProfilePointError)
@@ -1058,9 +1083,11 @@ def test_run_profile_errors_name_the_phase_and_keep_partial_results(x64, monkeyp
     def no_data(cfg, spec):
         raise ValueError("bad data")
 
-    monkeypatch.setattr(s1_study, "dataset_for", no_data)
-    with pytest.raises(s1_study.ProfileRunError, match="phase dataset: ValueError: bad data") as info:
-        s1_study.run_profile(smoke_config(), spec)
+    monkeypatch.setattr(identifiability_study, "dataset_for", no_data)
+    with pytest.raises(
+        identifiability_study.ProfileRunError, match="phase dataset: ValueError: bad data"
+    ) as info:
+        identifiability_study.run_profile(smoke_config(), spec)
     assert info.value.partial["mle"] is None and info.value.partial["profiles"] == {}
 
 
@@ -1419,13 +1446,13 @@ def test_missing_records_give_missing_never_pass():
     assert out["m2_decision"]["include"] is None and out["models"] == ["M1"]
 
 
-def test_p1_evidence_is_mechanical_and_reports_each_trigger():
+def test_model_selection_evidence_reports_each_trigger():
     cfg = _report_cfg()
     recs = _records(cfg)
     for spec in plan_runs(cfg, "main"):
         if spec.kind == "fit":  # well-specified fits that reach the noise level
             recs[spec.run_id]["diagnostics"]["residual_ratio"] = 1.0
-    base = p1_evidence(recs, classify(recs, cfg), cfg)
+    base = model_selection_evidence(recs, classify(recs, cfg), cfg)
     assert base["note"] == "mechanical trigger check, not the decision"
     assert base["r1"]["status"] == "trigger_condition_not_met"
     assert base["r2"]["status"] == "indicator_absent" and base["r2"]["need_seeds"] == 3
@@ -1437,7 +1464,7 @@ def test_p1_evidence_is_mechanical_and_reports_each_trigger():
     for seed in (0, 1, 2):
         recs[_main_fit("M1", 0.05, seed)]["rel_error"]["k_c[C3]"] = 0.6  # recovery failure, no stall
     recs[_main_prof(0.05, 1)]["spectrum"]["smallest_relative"] = 1e-7
-    ev = p1_evidence(recs, classify(recs, cfg), cfg)
+    ev = model_selection_evidence(recs, classify(recs, cfg), cfg)
     assert ev["r1"]["status"] == "trigger_condition_met"
     assert [e["param"] for e in ev["r1"]["non_identifiable"]] == ["h_opt_c[C3]"]
     assert {e["param"] for e in ev["r1"]["weakly_identifiable"]} == {"k_c[C3]"}
@@ -1447,20 +1474,20 @@ def test_p1_evidence_is_mechanical_and_reports_each_trigger():
     for seed in (0, 1, 2):  # plateau (objective change -1e-4) above the noise level: a stall
         recs[_main_fit("M1", 0.15, seed)]["diagnostics"]["residual_ratio"] = 1.5
     recs[_main_fit("M1", 0.15, 0)]["convergence"]["normalized"] = {"data": [1.0, 0.2, 0.19], "wear": [1.0]}
-    ev = p1_evidence(recs, classify(recs, cfg), cfg)
+    ev = model_selection_evidence(recs, classify(recs, cfg), cfg)
     assert ev["r2"]["status"] == "indicator_present"
     row = next(r for r in ev["r2"]["rows"] if r["run_id"] == _main_fit("M1", 0.15, 0))
     assert row["stalled"] is True and row["final_normalized"] == {"data": 0.19, "wear": 1.0}
     assert f"| {_main_fit('M1', 0.15, 0)} | M1 | 0.15 | 0 | ok | yes | " in render_report(recs, cfg)
 
     del recs[_main_fit("M2", 0.15, 1)]  # an M2 record of a stalled seed is missing
-    assert p1_evidence(recs, classify(recs, cfg), cfg)["r2"]["status"] == "incomplete"
+    assert model_selection_evidence(recs, classify(recs, cfg), cfg)["r2"]["status"] == "incomplete"
 
-    smoke = p1_evidence({}, classify({}, smoke_config()), smoke_config())
+    smoke = model_selection_evidence({}, classify({}, smoke_config()), smoke_config())
     assert smoke["r1"]["status"] == "not_evaluable"
     assert smoke["r2"]["status"] == "incomplete" and smoke["e5"]["status"] == "incomplete"
 
-    smoke = p1_evidence({}, classify({}, smoke_config()), smoke_config())
+    smoke = model_selection_evidence({}, classify({}, smoke_config()), smoke_config())
     assert smoke["r1"]["status"] == "not_evaluable"
     assert smoke["r2"]["status"] == "incomplete" and smoke["e5"]["status"] == "incomplete"
 
@@ -1489,7 +1516,7 @@ def test_render_report_has_every_section_and_the_declared_text(tmp_path):
     assert "covers its variant truth on at least 2 of 3 seeds" in text
     assert "rises above `noise_s` by at least 20% for `piecewise_wear` and `traffic`" in text
     assert "is within 30% of `φ_used − φ_true` for each compound" in text
-    assert P1_DECISION_SENTENCE in text
+    assert MODEL_SELECTION_DECISION in text
     assert "not the decision" in text
     assert "Smoke numbers do not answer S1" in text
     assert _main_fit("M1", 0.05, 0) in text and _main_prof(0.15, 2) in text
@@ -1571,7 +1598,7 @@ def test_report_shows_the_recovery_tally_and_m2_v1_next_to_m2_v2():
     rid = _main_fit("M2v2", 0.05, 0)  # start 0 ratio 1.9 against the v1 ratio 1.3
     warning = "**Warning**: `M2v2` start 0 does not reproduce the `M2` v1 residual ratio in 1 record(s)"
     assert f"{warning}: {rid}." in text
-    assert f"- {S1B_V1_FREEZE}\n- {M2_V2_DECLARATION}\n" in text
+    assert f"- {FROZEN_RECOVERY_DECLARATION}\n- {M2_V2_DECLARATION}\n" in text
     labels = classify(recs, cfg)
     assert labels[("rho_c[C3]", 0.05, "M2")]["label"] == "weakly_identifiable"
     assert labels[("rho_c[C3]", 0.05, "M2v2")]["label"] == "identifiable"  # labeled separately
@@ -1591,10 +1618,10 @@ def test_r2_uses_m2_v1_only_and_ignores_m2v2_records():
             recs[spec.run_id]["diagnostics"]["residual_ratio"] = 1.0
     for seed in (0, 1, 2):  # M1 stalls above the noise level on every seed at 0.15 s
         recs[_main_fit("M1", 0.15, seed)]["diagnostics"]["residual_ratio"] = 1.5
-    assert p1_evidence(recs, classify(recs, cfg), cfg)["r2"]["status"] == "indicator_present"
+    assert model_selection_evidence(recs, classify(recs, cfg), cfg)["r2"]["status"] == "indicator_present"
     for seed in (0, 1, 2):  # only the M2v2 records of the stalled seeds remain
         del recs[_main_fit("M2", 0.15, seed)]
-    r2 = p1_evidence(recs, classify(recs, cfg), cfg)["r2"]
+    r2 = model_selection_evidence(recs, classify(recs, cfg), cfg)["r2"]
     assert r2["status"] == "incomplete"
     assert {r["model"] for r in r2["rows"]} == {"M1", "M2"}
 
@@ -1611,18 +1638,24 @@ def test_r1_reads_only_the_v1_models_and_ignores_missing_m2v2_records():
         del recs[_main_fit("M2v2", 0.15, seed)]
     labels = classify(recs, cfg)
     assert labels[("k_c[C3]", 0.15, "M2v2")]["label"] == "missing"
-    r1 = p1_evidence(recs, labels, cfg)["r1"]
+    r1 = model_selection_evidence(recs, labels, cfg)["r1"]
     assert r1["status"] == "trigger_condition_not_met"
     assert {e["basis"] for e in r1["entries"]} == {"M1", "M2", "profile"}
     del recs[_main_fit("M2", 0.15, 0)]  # a missing v1 record still keeps R1 incomplete
-    assert p1_evidence(recs, classify(recs, cfg), cfg)["r1"]["status"] == "incomplete"
+    assert model_selection_evidence(recs, classify(recs, cfg), cfg)["r1"]["status"] == "incomplete"
 
 
-def test_report_quotes_the_declared_readings_and_plan_t5_holds_them_verbatim():
+def test_report_quotes_original_method_declarations():
     text = render_report(_records(_report_cfg()), _report_cfg())
-    assert len(S1C_SOLVER_DECLARATIONS) == 2
-    s1b = (S1B_V1_FREEZE, M2_V2_DECLARATION)
-    readings = (*MISSPEC_READING_V1, R2_DECLARATION, *S1C_SOLVER_DECLARATIONS, INTERVAL_V2_DECLARATION, *s1b)
+    assert len(PROFILE_SOLVER_DECLARATIONS) == 2
+    recovery_declarations = (FROZEN_RECOVERY_DECLARATION, M2_V2_DECLARATION)
+    readings = (
+        *MISSPEC_READING_V1,
+        R2_DECLARATION,
+        *PROFILE_SOLVER_DECLARATIONS,
+        INTERVAL_V2_DECLARATION,
+        *recovery_declarations,
+    )
     readings = (*readings, M1_DIAG_DECLARATION)
     for reading in readings:
         assert reading in text
@@ -1630,18 +1663,23 @@ def test_report_quotes_the_declared_readings_and_plan_t5_holds_them_verbatim():
     assert f"(PLAN T5, verbatim): {M1_DIAG_DECLARATION} " in text  # P1 section bullet
     assert "`reports/s1_m1_diag.md`" in text
     assert "How this report applies them" not in text  # every reading is declared in PLAN T5
-    plan = s1_study.REPO_ROOT / "PLAN.md"
+    plan = identifiability_study.REPO_ROOT / "PLAN.md"
     if not plan.is_file():  # PLAN.md is a local planning document, absent from clean checkouts
         pytest.skip("PLAN.md is not in this checkout")
     plan_text = plan.read_text(encoding="utf-8")
-    declared = (*MISSPEC_CRITERIA_V1, *MISSPEC_READING_V1, R2_DECLARATION, *S1C_SOLVER_DECLARATIONS)
-    for text_block in (*declared, INTERVAL_V2_DECLARATION, *s1b, M1_DIAG_DECLARATION):
+    declared = (*MISSPEC_CRITERIA_V1, *MISSPEC_READING_V1, R2_DECLARATION, *PROFILE_SOLVER_DECLARATIONS)
+    for text_block in (*declared, INTERVAL_V2_DECLARATION, *recovery_declarations, M1_DIAG_DECLARATION):
         assert text_block in plan_text, text_block[:60]
-    for block in (INTERVAL_V2_DECLARATION, *s1b, M1_DIAG_DECLARATION):
+    for block in (INTERVAL_V2_DECLARATION, *recovery_declarations, M1_DIAG_DECLARATION):
         assert f"  - {block}\n" in plan_text  # its own bullet of the T5 declarations
     # Order in PLAN T5: failed ODE solves, then A (S1b v1 outcome), B (M2 v2), C (interval method v2),
     # D (M1 exploratory diagnostics).
-    blocks = (S1C_SOLVER_DECLARATIONS[1], *s1b, INTERVAL_V2_DECLARATION, M1_DIAG_DECLARATION)
+    blocks = (
+        PROFILE_SOLVER_DECLARATIONS[1],
+        *recovery_declarations,
+        INTERVAL_V2_DECLARATION,
+        M1_DIAG_DECLARATION,
+    )
     positions = [plan_text.index(b) for b in blocks]
     assert positions == sorted(positions)
     assert (

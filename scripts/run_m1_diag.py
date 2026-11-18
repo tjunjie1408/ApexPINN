@@ -1,9 +1,9 @@
-"""Run the exploratory M1 diagnostics (PLAN T5 method declarations, `M1` exploratory diagnostics).
+"""Run the exploratory M1 diagnostics.
 
 Each variant is the v1 M1 setup with one change (budget_20k, physics_off, physics_x10, bounded_h,
 true_state_ls, colloc_128, width_128), fitted at noise 0.05 s on seed 0 (seed 1 optional). Records go to
 experiments/s1_m1_diag/<variant>/ and the report to reports/s1_m1_diag.md, rebuilt at the end of every
-call. These runs are exploratory: they are not S1b evidence and change no S1b result, label or method. Run
+call. Diagnostic runs have their own output directory. Run
 from the repository root:
 
     uv run python scripts/run_m1_diag.py                        # every variant, seed 0
@@ -27,8 +27,8 @@ import sys  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 from apexpinn.eval.m1_diag_report import build_m1_diag_report  # noqa: E402
+from apexpinn.train.identifiability_study import DEFAULT_DECISIONS  # noqa: E402
 from apexpinn.train.m1_diag import DEFAULT_SEEDS, VARIANTS, run_diag, summary_line  # noqa: E402
-from apexpinn.train.s1_study import DEFAULT_DECISIONS  # noqa: E402
 
 
 def _seed(text: str) -> int:

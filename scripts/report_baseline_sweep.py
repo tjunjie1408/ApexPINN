@@ -1,4 +1,4 @@
-"""Validate completed real studies and generate the G1 review without rerunning any model."""
+"""Validate completed baseline studies and report their comparative forecasts."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from pathlib import Path
 import pandas as pd
 
 from apexpinn.data.manifest import sha256_file
-from apexpinn.eval.g1_report import (
-    build_g1_report,
+from apexpinn.eval.baseline_sweep_report import (
+    build_baseline_sweep_report,
     read_study_for_review,
     review_complete,
     summarize_study,
@@ -36,11 +36,11 @@ def main() -> int:
     declaration = Path("experiments/g1_real_20261103/execution_v3_declaration.json")
     declared = json.loads(declaration.read_text())
     original = json.loads(declaration.with_name("declaration.json").read_text())
-    g0_path = Path("experiments/g0_development_20261103/acceptance.json")
-    assert sha256_file(g0_path) == original["instrument"]["G0_acceptance_sha256"]
-    g0 = json.loads(g0_path.read_text())
+    data_acceptance_path = Path("experiments/g0_development_20261103/acceptance.json")
+    assert sha256_file(data_acceptance_path) == original["instrument"]["G0_acceptance_sha256"]
+    data_acceptance = json.loads(data_acceptance_path.read_text())
     gold_payloads = {}
-    for settings in g0["phi"].values():
+    for settings in data_acceptance["phi"].values():
         manifest_path = Path(settings["gold_manifest"])
         assert sha256_file(manifest_path) == settings["gold_manifest_sha256"]
         manifest = json.loads(manifest_path.read_text())
@@ -70,11 +70,11 @@ def main() -> int:
         },
         "instrument": {
             "declaration_sha256": sha256_file(declaration),
-            "G0_acceptance_sha256": sha256_file(g0_path),
+            "G0_acceptance_sha256": sha256_file(data_acceptance_path),
             "accepted_gold_payload_sha256": gold_payloads,
             "unchanged_metric_source_sha256": metric_sources,
             "review_builder_sha256": sha256_file(
-                Path(__file__).parents[1] / "src/apexpinn/eval/g1_report.py"
+                Path(__file__).parents[1] / "src/apexpinn/eval/baseline_sweep_report.py"
             ),
             "review_cli_sha256": sha256_file(__file__),
         },
@@ -151,7 +151,7 @@ def main() -> int:
         if not previous.exists():
             shutil.copyfile(args.report, previous)
     args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(build_g1_report(review, source=str(args.review)), encoding="utf-8")
+    args.report.write_text(build_baseline_sweep_report(review, source=str(args.review)), encoding="utf-8")
     return int(review["G1"] != "PASS")
 
 
