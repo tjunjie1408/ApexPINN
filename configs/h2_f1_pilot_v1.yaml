@@ -1,0 +1,35 @@
+method_id: apexpinn.h2_validation/v1
+execution_id: apexpinn.h2_f1_pilot/v1
+status: declared_before_h2_execution
+declared_on: '2026-11-15'
+scope: engineering_pilot_not_full_H2
+parent_proposal: configs/h2_validation_proposal_v1.yaml
+parent_proposal_sha256: 603558cae7297c3a4b1ee8525115c42858c75ceb80c73640fe172117e303bfef
+base_training_method: configs/t13_cloud_v1.yaml
+base_method_sha256: e4f5b25d811d1f395008dbf948d04c17d99ee58302fd8d340ad01a1ce5f1e485
+training_location: user_launched_hosted_colab_L4
+python: '3.12'
+float64: true
+seed: 0
+models: [M1, B1, B3]
+primary_models: [M1, B1, B3]
+secondary_models: []
+folds: [F1]
+phi_label: mid
+horizons: [1, 3, 5, 10]
+primary_horizon: 5
+ensemble_members: 5
+tuning_trials: 20
+checkpoint_every: 100
+split: event_compound_whole_stint_sha256_seed0_floor_n_over_5
+inner_split: cyclic_next_group_excluding_reserved_ID
+anchor: original_all_visible_history_mean
+bootstrap_resamples: 2000
+bootstrap_seed: 0
+fit_budget: {M1: 30, B1: 25, B3: 25, total: 80}
+B1_interruption_policy: stop_preserve_require_separate_recovery
+preflight: metadata_and_hardware_only_no_fits
+trial_preflight: at_most_one_pending_tuning_slot_already_inside_budget_no_final_fits
+baseline_persistence_checks: roundtrip_same_fit_state_no_extra_optimizer_updates
+G2_acceptance: false
+P2_decision: false
