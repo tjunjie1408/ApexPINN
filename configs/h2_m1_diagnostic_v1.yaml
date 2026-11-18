@@ -1,0 +1,139 @@
+method_id: apexpinn.h2_m1_frozen_diagnostic/v1
+status: declared_before_diagnostic_execution
+declared_on: '2026-11-17'
+scope: post_result_H2_F1_M1_diagnosis_not_confirmatory_H2
+design_only: true
+runner_implemented: false
+execution_seal: null
+parent:
+  execution_id: apexpinn.h2_m1_f1_kaggle/v1
+  archive_sha256: e4cc5827282f1dcbdc58bdb09727f4bdc5ba697d70e682b4a2eb30736d06a0b9
+  job_sha256: 68f4424a9c08670f110e20ac85c34049d08020d94570192af49bd96ed9d03949
+  declaration_sha256: 5e5297ca97c4030cb398b7834c5898bb1ef871065efd35b4d7e5b716a73c6b43
+  input_archive_sha256: cc52f8bbdb19f9186e1127ec9de6c97217e3aa0f015b0db9138fa0327ffd29b1
+  partition_sha256: 033e8bd18addb3ee2edd56123d120616c1536b595aaf99575496035c725ca056
+  base_training_method_sha256: e4f5b25d811d1f395008dbf948d04c17d99ee58302fd8d340ad01a1ce5f1e485
+selection:
+  path: data/reviews/h2_m1_diagnostic_design_20261117_v1/selection.json
+  sha256: a93d80236553f2a32f72c295715811481c81750ceeb2a88775fa34549d2ee7df
+  key_fields:
+  - fold
+  - event_id
+  - stint_id
+  - t0
+  - horizon
+  - phi
+  rule: min identity([method_id,control,role,0,*key]) within each role/horizon; key
+    tie-break
+  preflight_stint_rule: three lowest identity([method_id,preflight_stint,0,stint_id])
+    in original final-fit stints
+population:
+  model: M1
+  fold: F1
+  phi: 0.06
+  stages:
+    scale_fits: inner_fit
+    final_fits: final_fit
+  members:
+  - 0
+  - 1
+  - 2
+  - 3
+  - 4
+  seeds:
+  - 1000100
+  - 1000101
+  - 1000102
+  - 1000103
+  - 1000104
+  horizons:
+  - 1
+  - 3
+  - 5
+  - 10
+  primary_horizon: 5
+  split: reuse_exact_parent_H2_partition_and_training_only_normalization
+  temporal_holdout_access: false
+budget:
+  new_neural_fits: 0
+  new_optimizer_updates: 0
+  new_hpo_trials: 0
+  new_parameter_gradients: 0
+  new_scale_calibration: 0
+  frozen_checkpoints_total: 10
+  preflight_frozen_checkpoints: 1
+  preflight_stage: final_fits
+  preflight_member: 0
+  preflight_training_stints: 3
+  control_origins: 8
+  preflight_member_forecasts: 8
+  full_distinct_final_member_forecasts: 40
+  reuse_verified_preflight_outputs: true
+  analytic_offsets: training_labels_only_counterfactual_not_a_forecast_or_saved_model_fit
+  new_bootstrap_resamples: 0
+analysis:
+  saved_trace: reconstruct weighted loss and weighted component-gradient norms from
+    archived values only
+  checkpoint_step: 5000
+  last_logged_step: 4999
+  offset_decomposition: masked_MSE_trained = masked_MSE_profiled + sum(n_s*(b_trained-b_star)^2)/sum(n_s)
+  zero_sse_offset_share: null
+  report_stages_separately: true
+  independent_seed_count: 5
+  diagnostic_variants:
+  - saved_training_offsets
+  - training_only_closed_form_offset_profile
+  selection_or_retraining_on_ID_OOD: false
+  control_replay_only_on_ID_OOD: true
+  uncertainty: unchanged_exact_equal_weight_Gaussian_mixture_use_saved_inner_noise
+  primary_quantities:
+  - trained_offset_training_RMSE_s
+  - profiled_shape_training_RMSE_s
+  - offset_component_MSE_s2
+  - offset_share_of_training_SSE
+  training_noise_reference: saved_model_training_noise_not_used_inner_forecast_noise
+  norm_direction_limit: No total-gradient, clipping-activation or normalization-causality
+    claim from scalar norms.
+  historical_diagnostic: different_T13_population_context_only_do_not_pool_or_relabel_as_H2
+  preflight_noise_check: saved_assignment_metadata_only_full_batch_RMSE_check_waits_for_phase_C
+integrity:
+  all_parent_file_hashes: exact
+  checkpoint_and_fit_identity: exact
+  replay_mean_sigma_atol_s: 1.0e-08
+  replay_mean_sigma_rtol: 1.0e-08
+  training_noise_check_atol_s: 1.0e-08
+  training_noise_check_rtol: 1.0e-08
+  decomposition_atol_s2: 1.0e-10
+  decomposition_rtol: 1.0e-10
+  saved_objective_atol: 1.0e-10
+  saved_objective_rtol: 1.0e-08
+  failure_policy: stop_preserve_partial_outputs_no_refit_no_reselection_no_tolerance_widening
+runtime:
+  platform: user_launched_hosted_kaggle
+  gpu: one_visible_T4
+  cuda_visible_devices: '0'
+  python: '3.12'
+  float64: true
+  dependencies: exact_parent_uv_lock_and_recorded_versions
+  one_model_at_a_time: true
+  shape_batch_max_stints: 32
+  preflight_process_timeout_s: 600
+  full_process_timeout_s: 1800
+  timeout_includes: checkpoint_loading_compile_compute_after_environment_setup
+  timeout_policy: request_termination_then_kill_child_preserve_atomic_completed_units
+  wall_time_forecast: Unknown_until_preflight
+  heartbeat_interval_s: 30
+  heartbeat_semantics: controller_liveness_only_not_proof_of_GPU_progress
+  progress_unit: completed_checkpoint_or_shape_batch_or_control_replay
+  cache_granularity: one_numeric_npz_and_JSON_per_stint_batch_not_one_file_per_origin
+execution_authorization:
+  current: design_only
+  cloud_upload: false
+  runtime_allocation: false
+  model_evaluation: false
+  fitting: false
+follow_up:
+  training_intervention: requires_separate_new_method_version_and_user_launch_order
+  P2: USER_DECISION_PENDING
+  G2: NOT_ESTABLISHED
+  predictor_freeze: false
