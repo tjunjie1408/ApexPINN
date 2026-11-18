@@ -1,0 +1,75 @@
+method_id: apexpinn.h2_f1_saved_uncertainty/v1
+status: declared_before_uncertainty_results_after_point_review
+declared_on: '2026-11-18'
+scope: post_result_F1_pilot_uncertainty_conditional_fixed_models_not_full_H2
+models:
+- M1
+- B1
+- B3
+folds:
+- F1
+phi: 0.06
+horizons:
+- 1
+- 3
+- 5
+- 10
+primary_horizon: 5
+parent:
+  pilot_config_sha256: 1f216422151f4947e18a7c3a4063dd8643dce84d87994eff94356ff2b19c359a
+  pilot_review_sha256: 381a689df0aad161744cc88e7651840b0f9be2252f4cc827c9a567885a130052
+  baseline_audit_sha256: 3a9485154657bbbc8d630d979cd28c6773f90d49ccfa8a254189bf1b78c7f88f
+  decision_review_sha256: 9962475f10e470c70cc823508603de3d798f119cc244c751b254e9d93f9bda34
+  bootstrap_source_sha256: 84ca1674f8adfee0288b0451fdc38ff19bada61ce37494c066cd07ec76146a00
+  job_sha256:
+    M1: 68f4424a9c08670f110e20ac85c34049d08020d94570192af49bd96ed9d03949
+    B1: 48bd5edfed6c5e7279f7131e6a63d0ba0a535a4580baa78b4b1bfc856cc64bdc
+    B3: cb242b60b461aead9d9a41edfb9d46eb6245f41faa97d37475779b34300370da
+bootstrap:
+  resamples: 2000
+  seed: 0
+  preflight_resamples: 100
+  preflight_included_in_full_budget: true
+  checkpoint_every: 50
+  statistic: log(OOD_RMSE/ID_RMSE)_M1 - log(OOD_RMSE/ID_RMSE)_baseline
+  resampling: global original event then stint; shared across models/roles/fold copies
+  ci_quantiles:
+  - 0.025
+  - 0.975
+  undefined_replicates: retain_null_no_redraw; any_undefined_means_INCOMPLETE_no_CI
+  interval_scope: per_comparison_not_simultaneous_conditional_fixed_ensembles_F1
+budget:
+  new_model_fits: 0
+  new_model_predictions: 0
+  new_noise_calibration: 0
+  new_optimizer_updates: 0
+  production_resamples: 2000
+runtime:
+  platform: user_launched_hosted_kaggle_CPU
+  python: '3.12'
+  numpy: 2.5.4
+  float64: true
+  GPU_required: false
+  preflight_timeout_s: 120
+  full_timeout_s: 600
+  limits_evidence: Assumed operational caps, not runtime estimates; exclude setup/report/export
+  heartbeat_s: 30
+  heartbeat_semantics: controller_liveness_only
+  concurrency: exclusive hosted POSIX output lock; no override
+preservation:
+  mixed_platform_identities: retain_original_separately_no_homogeneous_relabel
+  existing_collector_guards: unchanged
+  point_errors_and_ratios: always_report_together
+  numerical_commit_before_render: true
+  changed_source_or_inputs: reject_resume_preserve_partial
+  discarded_uncommitted_time: Unknown
+scientific_status:
+  G2: NOT_ESTABLISHED
+  P2: USER_DECISION_PENDING
+  training_scope_change: false
+  temporal_holdout_access: false
+integrity:
+  point_replay_atol: 1.0e-12
+  point_replay_rtol: 1.0e-12
+  counts_keys_targets_source_hashes: exact
+  failure_policy: stop_preserve_no_new_fit_no_reselection_no_tolerance_widening
