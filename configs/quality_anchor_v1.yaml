@@ -1,0 +1,19 @@
+method_id: apexpinn.quality_anchor/v1
+status: prepared_not_run
+scope: post_hoc_exploratory_fixed_weight_inference
+folds: [F2, F5]
+phi: 0.06
+horizon: 5
+expected_origins: {F2: 1990, F5: 2817}
+models: [M2, B0]
+arms: [mean_all, median_all, mean_last3, median_last3]
+primary_model: M2
+primary_arm: median_last3
+control_arm: mean_all
+ensemble_members: 5
+new_fits: 0
+optimizer_updates: 0
+component_scales: retain_original_predictive_scales_including_offset_variance
+replay_atol_s: 0.00000001
+bootstrap: {n_resamples: 2000, seed: 0, level: 0.95}
+runtime: colab_l4_float64_python312_user_launched

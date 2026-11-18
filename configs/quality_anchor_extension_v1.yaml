@@ -1,0 +1,59 @@
+schema: apexpinn.quality_anchor_extension_method/v1
+method_id: apexpinn.quality_anchor_extension/v1
+declared_on: '2026-11-13'
+status: declared_before_extension_outputs
+execution_ready: false
+execution_status: NOT_RUN
+extends_method_id: apexpinn.quality_anchor/v1
+scope: prospective_extension_of_post_hoc_development_study
+folds: [F1, F3, F4, F6]
+excluded_pilot_folds: [F2, F5]
+phi: 0.06
+horizon: 5
+expected_origins: {F1: 2292, F3: 2202, F4: 2768, F6: 1891}
+expected_total_origins: 9153
+expected_arm_forecasts: 73224
+models: [M2, B0]
+arms: [mean_all, median_all, mean_last3, median_last3]
+primary_model: M2
+primary_arm: median_last3
+control_arm: mean_all
+primary_population: extension_four_folds_only_pooled_original_origins
+primary_estimand: 1_minus_RMSE_primary_divided_by_RMSE_control
+secondary_comparisons: same_arms_for_B0_and_remaining_factorial_contrasts
+B0_restoration: original_coefficients_or_frozen_h1_inversion_with_independent_h3_h10_replay
+combined_sixfold_analysis: secondary_descriptive_with_pilot_extension_labels_preserved
+ensemble_members: 5
+minimum_consecutive_clean_history: 3
+history_all: all_original_scored_laps_at_or_before_origin
+history_last3: exact_original_laps_t0_minus_2_t0_minus_1_t0
+location_estimator_input: per_member_y_minus_unanchored_shape
+new_fits: 0
+optimizer_updates: 0
+hyperparameter_search: false
+new_quality_filters: false
+recalibration: false
+component_scales: retain_original_predictive_scales_including_offset_variance
+mixture: exact_equal_weight_Gaussian_mixture
+replay_atol_s: 0.00000001
+replay_rtol: 0
+replay_gate: all_9153_paired_origins_before_alternative_scoring
+bootstrap: {n_resamples: 2000, seed: 0, level: 0.95}
+preflight:
+  selection_per_fold: [minimum_t0_then_canonical_key, maximum_t0_then_canonical_key]
+  models: [M2, B0]
+  counts_toward_full_population: true
+  may_produce_alternative_scores: false
+source_routes:
+  F1: recovered_original_members_without_fabricating_native_job
+  F3: native_original_job
+  F4: native_original_job
+  F6: native_original_Kaggle_job_with_run_prefix
+runtime: colab_l4_float64_python312_user_launched
+numerical_packages: {jax: 0.12.0.1, jaxlib: 0.12.0.1, equinox: 0.13.8, diffrax: 0.7.2, optax: 0.2.8}
+cross_device_policy: preserve_F6_T4_provenance_and_require_same_replay_tolerance_on_L4
+output_root_example: data/quality_anchor/extension_v1_run01
+preserve_pilot_and_original_results: true
+temporal_holdout_access: false
+G2_acceptance: not_established_by_this_extension
+P2_decision: remains_user_owned
