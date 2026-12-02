@@ -77,8 +77,7 @@ def _rollout_one(
     return total_time
 
 
-@jax.jit
-def _simulate_kernel(
+def _simulate_kernel_impl(
     tables: jax.Array,
     member_indices: jax.Array,
     start_compound_idx: jax.Array,
@@ -115,25 +114,16 @@ def _simulate_kernel(
     return jax.vmap(one_strategy)(start_compound_idx, stop_flags, next_compound_idx)
 
 
-def simulate(
+_simulate_kernel = jax.jit(_simulate_kernel_impl)
+
+
+def prepare_simulation_draws(
     tables: DegTables,
-    strategies: StrategyBatch,
     race: RaceConfig,
     n_rollouts: int,
     key: jax.Array,
-) -> SimulationOutput:
-    """Evaluate all candidate strategies across n_rollouts with shared common random numbers."""
-    if race.expected_model_hash is not None:
-        tables.verify_hash(race.expected_model_hash)
-    if strategies.race_length != race.race_length:
-        raise ValueError(
-            f"strategy race_length {strategies.race_length} != RaceConfig race_length {race.race_length}"
-        )
-    if tables.values_s.shape[2] < race.race_length:
-        raise ValueError(f"DegTables max_laps {tables.values_s.shape[2]} < race_length {race.race_length}")
-    if isinstance(n_rollouts, bool) or n_rollouts < 1:
-        raise ValueError(f"n_rollouts must be >= 1, got {n_rollouts!r}")
-
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Generate shared CRN member indices, lap noise, and pit-loss draws."""
     dtype = jnp.result_type(float)
     n_members = tables.values_s.shape[0]
     race_len = race.race_length
@@ -160,6 +150,31 @@ def simulate(
         )
         draw_idx = jax.random.randint(k_pit, (n_rollouts, race_len), 0, pool.shape[0], dtype=jnp.int32)
         pit_draws = pool[draw_idx]
+    return member_indices, lap_noise, pit_draws
+
+
+def simulate(
+    tables: DegTables,
+    strategies: StrategyBatch,
+    race: RaceConfig,
+    n_rollouts: int,
+    key: jax.Array,
+) -> SimulationOutput:
+    """Evaluate all candidate strategies across n_rollouts with shared common random numbers."""
+    if race.expected_model_hash is not None:
+        tables.verify_hash(race.expected_model_hash)
+    if strategies.race_length != race.race_length:
+        raise ValueError(
+            f"strategy race_length {strategies.race_length} != RaceConfig race_length {race.race_length}"
+        )
+    if tables.values_s.shape[2] < race.race_length:
+        raise ValueError(f"DegTables max_laps {tables.values_s.shape[2]} < race_length {race.race_length}")
+    if isinstance(n_rollouts, bool) or n_rollouts < 1:
+        raise ValueError(f"n_rollouts must be >= 1, got {n_rollouts!r}")
+
+    dtype = jnp.result_type(float)
+    race_len = race.race_length
+    member_indices, lap_noise, pit_draws = prepare_simulation_draws(tables, race, n_rollouts, key)
 
     finish_jax = _simulate_kernel(
         jnp.asarray(tables.values_s[:, :, :race_len], dtype=dtype),
