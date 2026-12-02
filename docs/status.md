@@ -1,6 +1,6 @@
 # Project status
 
-Snapshot: **2026-11-18**. This page summarizes available evidence; it is not a new acceptance gate.
+Snapshot: **2026-11-18** (governance addendum **2026-12-02**). This page summarizes available evidence; it is not a new acceptance gate.
 
 The H2 F1 pilot's returned Kaggle M1 export has verified completed-job evidence. A separate
 [saved-artifact review](circuit_validation_pilot_review.md) compares its forecasts with the saved Colab B1/B3
@@ -8,7 +8,8 @@ forecasts, preserving both platform identities. M1 has substantially worse absol
 error; a favorable OOD/ID ratio does not establish useful accuracy. The separate baseline byte
 audit now verifies B1's complete archive and all B3 model/checkpoint/core artifacts. B3's per-origin
 cache collection remains on Drive, outside that independent core backup. Native baseline resume
-replay remains unestablished. H2/G2/P2 are still open.
+replay remains unestablished. At the 2026-11-18 snapshot H2/G2/P2 were open; on 2026-12-02, user
+pivot `P2` was decided as `R2` (`experiments/pivots.md`), the 2025 `C6` policy (`configs/holdout_2025_r2_policy_v1.yaml`) and zero-fit 30-member `R2` (`T14`) frozen predictor bundle were prepared pre-holdout, and the 2025 temporal holdout (`T18`) remains sealed.
 
 The separate [M1 diagnostic design](checkpoint_diagnostics_v1.md) is declared before diagnostic execution.
 It compares saved versus analytically profiled training offsets, audits archived loss scales and

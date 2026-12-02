@@ -12,6 +12,7 @@ github_code:
     - "configs/"
     - "tests/"
     - "notebooks/"
+    - "docs/"
     - "reports/"
     - "paper/"
     - "experiments/"
