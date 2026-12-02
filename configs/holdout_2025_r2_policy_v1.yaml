@@ -1,0 +1,57 @@
+# Frozen 2025 C6 compound policy and R2 (T14) zero-fit predictor specification.
+# Keeps 2025 temporal holdout (T18) sealed until explicit user freeze review and authorization.
+
+schema: "apexpinn.holdout_2025_r2_policy/v1"
+status: "frozen_pre_holdout"
+holdout_execution_status: "SEALED_NOT_RUN"
+p2_rung: "R2"
+phi_label: "mid"
+phi: 0.06
+
+decisions_path: "configs/decisions_v1.yaml"
+decisions_sha256: "9eb32b362718054aa99890fef7763dfc927d3cca06db325d100a541d3db86b06"
+compound_allocation_path: "configs/compound_allocation.yaml"
+pivots_path: "experiments/pivots.md"
+
+c6_policy:
+  policy_id: "strict_in_domain_primary_plus_c6_to_c5_sensitivity"
+  in_domain_compounds: ["C1", "C2", "C3", "C4", "C5"]
+  ood_compounds: ["C6"]
+  proxy_map:
+    C6: "C5"
+  c6_events_2025:
+    - "2025_baku"
+    - "2025_imola"
+    - "2025_monaco"
+    - "2025_montreal"
+  nonconsecutive_in_domain_events_2025:
+    - "2025_austin"
+    - "2025_mexico_city"
+    - "2025_spa"
+  forecast_primary_rule: "exclude_c6_stints"
+  forecast_sensitivity_rule: "map_c6_to_c5_proxy_only"
+  strategy_primary_rule: "exclude_c6_events"
+  strategy_sensitivity_rule: "map_c6_to_c5_proxy_only"
+  forbid_implicit_remapping: true
+
+r2_predictor:
+  predictor_id: "r2_m2_v1_route_a_v1"
+  source_folds: ["F1", "F2", "F3", "F4", "F5", "F6"]
+  members_per_fold: 5
+  total_members: 30
+  zero_anchor: true
+  monotone_project: "pava"
+  empirical_offsets_rule: "all_dev_2023_2024_role_hms_nonpositive"
+  nonconsecutive_offset_rule: "role_hms_unchanged_with_explicit_flag"
+  normalizer_rule: "native_fold_minmax_per_member_clipped_0_1"
+  severity_arms:
+    unit:
+      mode: "constant_one"
+      unseen_fallback_scale: 1.0
+    h2_causal_2023_2024:
+      mode: "past_season_median_slope_ratio"
+      target_season: 2025
+      min_stint_laps: 8
+      min_stints: 5
+      clip_bounds: [0.4, 2.0]
+      unseen_fallback_scale: 1.0
