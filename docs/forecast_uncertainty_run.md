@@ -1,5 +1,8 @@
 # Run saved F1 uncertainty on Kaggle CPU
 
+The declared run is complete. See the [verified results and continuation record](forecast_uncertainty_review.md).
+The instructions below document its execution and recovery workflow.
+
 Use the [separate declaration](forecast_uncertainty_v1.md). This notebook resamples saved forecast
 errors only. It never loads a model or starts training. Select accelerator **None** to avoid
 allocating a GPU for CPU arithmetic; closing the browser is not an export/backup strategy.

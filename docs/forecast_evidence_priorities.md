@@ -2,8 +2,8 @@
 
 Current follow-up, 2026-11-18: the [post-diagnostic decision review](post_diagnostic_decision_review.md)
 supersedes the next-action recommendation below. The F1 reserved-stint pilot and frozen M1 diagnostic
-are now implemented, user-run and verified in their separate scopes. Pilot paired uncertainty remains
-NOT RUN; its [separate CPU notebook](forecast_uncertainty_run.md) is now prepared before more fits. The inventory/table below
+are now implemented, user-run and verified in their separate scopes. The separate
+[pilot uncertainty analysis](forecast_uncertainty_review.md) has also completed. The inventory below
 remains the historical 2026-11-15 snapshot, not a live cloud census; its original-T13 counts are not
 filled by the later H2 pilot. No original matrix, scientific requirement or P2 decision is changed.
 

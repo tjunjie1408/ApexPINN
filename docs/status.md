@@ -7,8 +7,8 @@ The H2 F1 pilot's returned Kaggle M1 export has verified completed-job evidence.
 forecasts, preserving both platform identities. M1 has substantially worse absolute forecast
 error; a favorable OOD/ID ratio does not establish useful accuracy. The separate baseline byte
 audit now verifies B1's complete archive and all B3 model/checkpoint/core artifacts. B3's per-origin
-cache collection remains on Drive, outside that independent core backup. Numerical resume replay
-and production confidence intervals remain unestablished. H2/G2/P2 are still open.
+cache collection remains on Drive, outside that independent core backup. Native baseline resume
+replay remains unestablished. H2/G2/P2 are still open.
 
 The separate [M1 diagnostic design](checkpoint_diagnostics_v1.md) is declared before diagnostic execution.
 It compares saved versus analytically profiled training offsets, audits archived loss scales and
@@ -19,13 +19,10 @@ ensemble controls. The [diagnostic review](checkpoint_diagnostics_review.md) pre
 shape error and original results. Offset adjustment alone is insufficient; normalization causality
 and a training remedy remain unestablished. No local model execution or new training was performed.
 
-The [post-diagnostic decision review](post_diagnostic_decision_review.md) is complete locally.
-It recommends preparing uncertainty analysis from the already saved F1 forecasts before new fits.
-All six forecast files reproduce the prior matched point comparison; paired bootstrap remains
-NOT RUN. The separate [saved-only declaration](forecast_uncertainty_v1.md), adapter and
-[Kaggle CPU notebook](forecast_uncertainty_run.md) are now prepared with no-fit checks and verified
-transport. Next is user-launched preflight, then continuation to the declared full resampling budget.
-This does not change the original T13 matrix, select P2 or authorize new training.
+The [saved F1 uncertainty study](forecast_uncertainty_review.md) completed its full declared
+bootstrap. All eight intervals include zero. The F1 evidence leaves the relative ratio advantage
+unresolved, while M1's absolute forecast errors remain much larger than B1/B3's. The next T13
+task is to reconcile existing M2 low/high-phi attempts before selecting an outstanding job.
 
 ## Established work
 
@@ -81,9 +78,8 @@ clean calibration for all folds, repair Monaco or establish superiority over B0.
    The user selected the [F1 pilot](circuit_validation_pilot_v1.md): M1/B1/B3, 80 slots, with stop/preserve for
    interrupted B1 fits. The pilot's M1, B1 and B3 execution evidence has now been imported and reviewed;
    the original prepared no-fit preflight remains historical lineage. The separate frozen M1
-   diagnostic and subsequent decision review are also complete. The saved-F1 uncertainty notebook
-   is prepared; run and verify its remote CPU results before considering more fits. Full H2,
-   production intervals and G2 remain open. The broader planning-only
+   diagnostic, subsequent decision review and saved F1 uncertainty analysis are complete.
+   Full H2, including its cross-fold intervals, and G2 remain open. The broader planning-only
    bundle and completed calibration notebook retain their respective preparation/execution lineage.
 2. Resolve the remaining T13 comparisons, ablations, sensitivity work, within-known-circuit
    validation and the user's P2 decision. One completed mid-phi M2 sweep would not close all of G2.

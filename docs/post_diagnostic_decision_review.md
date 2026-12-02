@@ -8,6 +8,9 @@ Preparation follow-up, 2026-11-18: the [separate uncertainty declaration](foreca
 and [CPU notebook/guide](forecast_uncertainty_run.md) are now prepared. Production resampling is still
 NOT RUN. The framework below remains the earlier decision review, not an execution result.
 
+Execution follow-up, 2026-11-18: the [verified F1 results](forecast_uncertainty_review.md) complete
+branch A. All eight intervals include zero. See that review for the remaining T13 choice.
+
 ## What the diagnostic changes
 
 The [completed frozen diagnostic](checkpoint_diagnostics_review.md) establishes both offset and residual

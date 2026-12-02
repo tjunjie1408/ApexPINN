@@ -18,7 +18,8 @@
 | [M1 diagnostic review](checkpoint_diagnostics_review.md) | Verified full training decomposition and 40 exact member replay controls; residual shape error and causal limits retained |
 | [Post-diagnostic decision review](post_diagnostic_decision_review.md) | Cost/dependency comparison after M1 diagnosis; prioritize saved F1 uncertainty before more fits, without changing P1/P2 or original scope |
 | [Saved F1 uncertainty declaration](forecast_uncertainty_v1.md) | Separate fixed-forecast comparison, preserved bootstrap recipe and explicit incomplete-interval policy; no model work |
-| [Saved F1 uncertainty notebook guide](forecast_uncertainty_run.md) | Prepared Kaggle CPU notebook, checkpoint/RNG continuation and automatic report/export; production resampling NOT RUN |
+| [Saved F1 uncertainty notebook guide](forecast_uncertainty_run.md) | Completed Kaggle CPU execution and recovery workflow |
+| [Saved F1 uncertainty results](forecast_uncertainty_review.md) | Verified resampling continuation, comparison intervals and remaining T13 decision |
 | [Six-fold anchor review](anchor_sixfold_review.md) | Completed pilot/extension consolidation and conditional-calibration review from saved results |
 | [Consolidated forecasting evidence](forecast_evidence_review.md) | Reproducible local report that keeps six-fold anchoring and clean F3 calibration separate |
 | [Forecast evidence and priorities](forecast_evidence_priorities.md) | Accounted configurations, remaining comparisons, conditional fit budget and H2/P2 execution dependencies |

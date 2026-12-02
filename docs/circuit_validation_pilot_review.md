@@ -67,7 +67,7 @@ checkpoints for training-offset/shape decomposition, saved loss-scale interpreta
 fixed forecast replay. It has no new neural fits or optimizer updates. Its [runner and thin Kaggle
 notebook](checkpoint_diagnostics_run.md) now have a verified [full frozen diagnostic](checkpoint_diagnostics_review.md).
 Both offset and residual shape contributions remain; no training remedy is established. Preserve the negative result.
-Production bootstrap intervals remain NOT RUN, full H2/G2 remain open, and P2 belongs to the user.
-The separate [saved-forecast CPU notebook](forecast_uncertainty_run.md) is prepared for that uncertainty
-step; it preserves the mixed-platform identities and runs no models.
+The separately executed [F1 paired bootstrap](forecast_uncertainty_review.md) includes zero for
+all comparisons. The original point report remains the source for the matched forecasts.
+Full H2/G2 remain open, and P2 belongs to the user.
 Do not freeze a predictor or start the simulator merely because this pilot's training completed.
