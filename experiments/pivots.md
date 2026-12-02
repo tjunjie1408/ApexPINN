@@ -38,6 +38,32 @@ Checkpoint after milestone A1 (PLAN T5). The decision is the user's.
 
 **Reviewed by**: User (confirmed in session)
 
-## P2 (T13, not started)
+## P2 (status: decided, R2)
 
-Checkpoint after milestone A4 (real folds, PLAN T13). Not evaluated yet.
+Checkpoint after milestone A4 and Stage 2 pooled LOCO evaluation (PLAN T13 / Branch 2 Route A `F1..F6`). The decision is the user's.
+
+**Evidence**
+
+- Historical `M2/mid` and `B0` checkpoints and zero-fit Route A calibration: [data/reviews/t13_consolidation_20261122/review.json](../data/reviews/t13_consolidation_20261122/review.json) and [data/reviews/simulator_route_a_v2_20261123/route_a_eval.json](../data/reviews/simulator_route_a_v2_20261123/route_a_eval.json).
+- Branch 2 Route A Stage 1 (`loco/F4/mid`) and Stage 1B (`h2_2023_to_2024/mid`) gate reviews: [data/reviews/route_a_stage1_f4_review_20261125/review.json](../data/reviews/route_a_stage1_f4_review_20261125/review.json) and [data/reviews/route_a_stage1b_h2_review_20261127/review.json](../data/reviews/route_a_stage1b_h2_review_20261127/review.json).
+- Stage 2 pooled 6-fold (`F1..F6`) zero-fit audit and third-perspective `gpt-6.2-sol` review: [data/reviews/route_a_stage2_pooled_6fold_20261202/review.json](../data/reviews/route_a_stage2_pooled_6fold_20261202/review.json), [data/reviews/route_a_stage2_pooled_6fold_20261202/report.md](../data/reviews/route_a_stage2_pooled_6fold_20261202/report.md), [data/reviews/route_a_stage2_pooled_6fold_20261202/third_perspective_review_gpt62sol.md](../data/reviews/route_a_stage2_pooled_6fold_20261202/third_perspective_review_gpt62sol.md), and [RECORD.md](../RECORD.md) sections 3, 11, and 12.
+
+**Options evaluated**
+
+| Candidate / Option | Model & Calibration Rule | Observed Development Evidence | Decision |
+| :--- | :--- | :--- | :--- |
+| **R2 (Option A, Selected)** | Retain frozen `M2_v1` plus zero-fit Route A empirical compound offsets and deterministic PAVA monotone projection (with causal known-circuit severity policy separately governed before freeze) | `route_a_eval.json` / pooled `N=29` primary dry races (`M2 emp.+PAVA` mean-ranked): mean first-stop gap `10.00` laps, median `9.00` laps, stop-count match `62.1%`, `HARD` usage `86.2%` (`93.1%` `p90`), zero `F5`/`F6` member physics collapse; Stage 1B causal `2023 -> 2024` `h=5` RMSE improves `0.758 -> 0.741 s` (`+2.24%`, 95% CI `[-6.56%, +8.59%]`) and actual 2-stop agreement rises `40.0% -> 60.0%` (`7.40` vs `11.00` mean laps) | **Yes (selected)** |
+| **Branch 2 `v1` `all_dev` `T14` (Option B)** | Execute frozen `configs/m2_route_a_v1.yaml` `all_dev` refit (`18` fits, `inner_validation_fold: F6`, min inner `h=5` RMSE across 8 LRs ending at `0.1` with no pre-selection physics gate) | Pooled 6-fold Stage 2 stands at `HOLD_FOR_USER_REVIEW`: `h=5` RMSE `0.938897 s` (`+1.58% [-2.61%, +5.99%]` vs `M2_v1`), `100.0%` raw `HARD`, `H4` boot `tau 0.9208` (`min 0.8408` vs `0.8993`, `min 0.6224`); however `F5` (validated on `F6`, same inner fold as `all_dev`) and `F6` (validated on `F1`) both selected trial 7 (`lr=0.1`) with `3/5` collapsed members (`6/30` overall), bound saturation, negative adjacent `rho` margins (`-0.000061` / `-0.000077`), and primary `S5b` trailing uncalibrated `M2_v1` (`10.66` vs `8.55` mean laps, `10.00` vs `9.00` med, `58.6%` vs `62.1%` match) | Archived (`PREPARED_NOT_RUN`, `RUN_TRAINING = False`) |
+| **Branch 2 `v2` (Option C)** | Declare a new development-only method requiring physical non-collapse eligibility before validation RMSE selection and multi-fold stability checks | Preserves `v1` records without new tuning compute yet adds a new development optimization branch prior to freeze | No (not selected) |
+
+**Decision** (check one)
+
+- [x] R2 (Option A): retain frozen `M2_v1` + zero-fit Route A empirical offsets and PAVA; keep Branch 2 `all_dev` (`T14`) disabled (`PREPARED_NOT_RUN`, `RUN_TRAINING = False`) and archived as development evidence.
+- [ ] Option B: run unchanged frozen-config Branch 2 `all_dev` (`T14`) on Kaggle.
+- [ ] Option C: declare a separately versioned physics-gated Branch 2 `v2`.
+
+**Rationale**: Pooled 6-fold Stage 2 LOCO (`F1..F6`, `HOLD_FOR_USER_REVIEW`) and the `gpt-6.2-sol` third-perspective review (`BLOCKER` on unconstrained `all_dev` `v1` selection) confirm that raw Branch 2 passes `h=5` point parity (`0.9389 s`, `+1.58%` vs `M2_v1`) and eliminates `HARD` collapse (`100.0%`), but fails Group A physics in `F5` and `F6` (`lr=0.1`, `6/10` collapsed) and trails uncalibrated `M2_v1` on primary `S5b` alignment (`10.66` vs `8.55` mean laps, `58.6%` vs `62.1%` stop match). Under Option A (`R2`), the simulator keeps frozen `M2_v1` paired with zero-fit empirical compound offsets and PAVA (`10.00` mean / `9.00` median laps, `62.1%` match, `86.2%` `HARD`, no `F5`/`F6` collapse), while archiving Branch 2 Stage 1, Stage 1B, and pooled Stage 2 (`F1..F6`) as complete development evidence (`all_dev` `T14` remains `PREPARED_NOT_RUN`). The 2025 temporal holdout (`T18`) remains sealed until 2025 `C6` eligibility mapping, zero-fit `R2` `FrozenPredictor` packaging (`T14`), and explicit user authorization.
+
+**Date**: 2026-12-02
+
+**Reviewed by**: User (confirmed in session, "Option A")
