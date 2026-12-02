@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import subprocess
 import sys
 from dataclasses import asdict
@@ -84,9 +85,23 @@ def test_deadline_is_kaggle_only_and_pause_is_not_a_failed_fit(monkeypatch, tmp_
 
 
 @pytest.mark.parametrize("outcome", ["PAUSED", "JOB_COMPLETE", "FAILED"])
-def test_segment_exports_and_restores_full_saved_state_with_mocked_processes(monkeypatch, tmp_path, outcome):
+@pytest.mark.parametrize(
+    ("selection", "label", "job_id"),
+    [
+        ({}, "f6", "M2_F6_mid_main"),
+        ({"fold": "F2", "phi": "low"}, "f2_low", "M2_F2_low_main"),
+        ({"fold": "F2", "phi": "high"}, "f2_high", "M2_F2_high_main"),
+        ({"fold": "F1", "phi": "low"}, "f1_low", "M2_F1_low_main"),
+        ({"fold": "F1", "phi": "high"}, "f1_high", "M2_F1_high_main"),
+    ],
+)
+def test_segment_exports_and_restores_full_saved_state_with_mocked_processes(
+    monkeypatch, tmp_path, outcome, selection, label, job_id
+):
     monkeypatch.setattr(runner, "require_kaggle_environment", lambda: None)
     monkeypatch.setitem(sys.modules, "fcntl", SimpleNamespace(LOCK_EX=1, LOCK_NB=2, flock=lambda *args: None))
+    monkeypatch.setattr(runner.time, "monotonic", lambda: 100.0)
+    hours = 10 if label == "f2_high" else 8
     workspace, working = tmp_path / "workspace", tmp_path / "working"
     method = workspace / "configs/t13_kaggle_v1.yaml"
     method.parent.mkdir(parents=True)
@@ -97,6 +112,7 @@ def test_segment_exports_and_restores_full_saved_state_with_mocked_processes(mon
     )
 
     def fake_command(command, *, cwd, logs):
+        assert float(os.environ["APEXPINN_SESSION_DEADLINE"]) == 100.0 + hours * 3600
         logs.mkdir(parents=True, exist_ok=True)
         (logs / "attempt.log").write_text("mocked timestamped output")
         if "--self-test" in command:
@@ -104,36 +120,68 @@ def test_segment_exports_and_restores_full_saved_state_with_mocked_processes(mon
             write_json(oracle / "selftest.json", {"results": {"M1": "PASS", "M2": "PASS"}})
             return
         run = Path(command[command.index("--out") + 1])
-        fit = run / "jobs/M2_F6_mid_main/trial_fits/trial_17"
+        assert command[-8:] == [
+            "--model",
+            "M2",
+            "--fold",
+            selection.get("fold", "F6"),
+            "--phi",
+            selection.get("phi", "mid"),
+            "--variant",
+            "main",
+        ]
+        job = run / "jobs" / job_id
+        fit = job / "trial_fits/trial_17"
         write_json(fit / "fit.json", {"status": "running"})
         write_json(fit / "checkpoints/step_00000100_a/state.json", {"step": 100, "normalizers": {"data": 2}})
         (fit / "checkpoints/step_00000100_a/state.eqx").write_bytes(b"mock optimizer/model/RNG bytes")
         write_json(fit / "checkpoints/latest.json", {"generation": "step_00000100_a"})
         if outcome == "JOB_COMPLETE":
-            write_json(run / "jobs/M2_F6_mid_main/job.json", {"schema": "mocked-completed-job"})
+            write_json(job / "job.json", {"schema": "mocked-completed-job"})
         else:
             raise subprocess.CalledProcessError(75 if outcome == "PAUSED" else 1, command)
 
     monkeypatch.setattr(runner, "run_logged", fake_command)
-    args = {"bundle_manifest_sha256": digest(workspace / "bundle_manifest.json")}
+    args = {"bundle_manifest_sha256": digest(workspace / "bundle_manifest.json"), "hours": hours, **selection}
     if outcome == "FAILED":
         with pytest.raises(subprocess.CalledProcessError):
             runner.run_segment(Path("python"), workspace, working, **args)
     else:
         result = runner.run_segment(Path("python"), workspace, working, **args)
         assert result["status"] == outcome
-    (archive,) = (working / "exports").glob("*.zip")
-    root = working / runner.RUN_NAME
+    (archive,) = (working / "exports").glob(f"{label}_segment_*.zip")
+    summary = json.loads(archive.with_suffix(".summary.json").read_text())
+    assert summary["status"] == outcome and summary["sha256"] == digest(archive)
+    assert summary["target_hours"] == hours
+    if outcome == "PAUSED":
+        text_copy = Path(summary["resume_text"])
+        scratch = tmp_path / "resume-scratch"
+        scratch.mkdir()
+        decoded = runner.resolve_resume(archive.parent, text_copy.name, digest(archive), scratch)
+        assert decoded.read_bytes() == archive.read_bytes()
+    else:
+        assert "resume_text" not in summary
+    root = working / f"apexpinn_m2_{label}_kaggle_v1"
     expected = json.loads((root / "execution_identity.json").read_text())
+    assert expected["selection"] == job_id.replace("_", "/")
     restored = tmp_path / "new-session"
+    with pytest.raises(ValueError, match="changed"):
+        runner.restore_run(restored, archive, digest(archive), {**expected, "selection": "wrong"})
+    assert not restored.exists()
     runner.restore_run(restored, archive, digest(archive), expected)
     assert (
-        restored / "run/jobs/M2_F6_mid_main/trial_fits/trial_17/checkpoints/step_00000100_a/state.eqx"
+        restored / "run/jobs" / job_id / "trial_fits/trial_17/checkpoints/step_00000100_a/state.eqx"
     ).read_bytes() == b"mock optimizer/model/RNG bytes"
     assert list((restored / "logs").rglob("*.log"))
     with pytest.raises(ValueError, match="changed"):
         runner.restore_run(restored, None, None, {**expected, "method_sha256": "different"})
-    assert "APEXPINN_SESSION_DEADLINE" not in __import__("os").environ
+    assert "APEXPINN_SESSION_DEADLINE" not in os.environ
+
+
+def test_segment_above_ten_hours_is_rejected_before_starting(monkeypatch, tmp_path):
+    monkeypatch.setattr(runner, "require_kaggle_environment", lambda: None)
+    with pytest.raises(ValueError, match="at most 10 hours"):
+        runner.run_segment(Path("python"), tmp_path, tmp_path, bundle_manifest_sha256="", hours=10.1)
 
 
 def test_restore_rejects_incomplete_values_wrong_hash_and_live_overlay(tmp_path):
@@ -147,6 +195,19 @@ def test_restore_rejects_incomplete_values_wrong_hash_and_live_overlay(tmp_path)
         runner.restore_run(tmp_path / "new", archive, "0" * 64, {})
     with pytest.raises(FileExistsError):
         runner.restore_run(source, archive, digest(archive), {})
+
+
+def test_resume_selection_rejects_wrong_hash_and_ambiguous_mount(tmp_path):
+    archive = tmp_path / "segment.zip"
+    archive.write_bytes(b"fixture archive")
+    assert runner.resolve_resume(tmp_path, archive.name, digest(archive), tmp_path) == archive
+    with pytest.raises(ValueError, match="SHA-256"):
+        runner.resolve_resume(tmp_path, archive.name, "a" * 64, tmp_path)
+    duplicate = tmp_path / "other-input"
+    duplicate.mkdir()
+    (duplicate / archive.name).write_bytes(archive.read_bytes())
+    with pytest.raises(ValueError, match="found 2"):
+        runner.resolve_resume(tmp_path, archive.name, digest(archive), tmp_path)
 
 
 def test_planned_pause_is_identified_in_process_monitoring(monkeypatch, tmp_path):
@@ -237,7 +298,8 @@ def test_outer_evaluation_pause_preserves_completed_origins(monkeypatch, tmp_pat
     assert len(calls) == len(records) - 1
 
 
-def test_method_numerical_parity_and_notebook_code_cells_have_safe_defaults():
+@pytest.mark.parametrize(("fold", "phi"), runner.M2_SELECTIONS)
+def test_method_numerical_parity_and_notebook_code_cells_have_safe_defaults(fold, phi):
     sys.path.insert(0, str(Path("scripts").resolve()))
     from prepare_kaggle import notebook
 
@@ -247,12 +309,15 @@ def test_method_numerical_parity_and_notebook_code_cells_have_safe_defaults():
     method = read_method(Path("configs/t13_kaggle_v1.yaml"))
     changed = {key for key in original.keys() | method.keys() if original.get(key) != method.get(key)}
     assert changed == {"method_id", "status", "training_location"}
-    doc = notebook("a" * 64, "b" * 64)
+    hours = 10 if (fold, phi) in {("F2", "high"), ("F1", "low"), ("F1", "high")} else 8
+    doc = notebook("a" * 64, "b" * 64, fold=fold, phi=phi, segment_hours=hours)
     assert doc["nbformat"] == 4
     for cell in doc["cells"]:
         if cell["cell_type"] == "code":
             ast.parse("".join(cell["source"]))
             assert not cell["outputs"] and cell["execution_count"] is None
     code = "\n".join("".join(c["source"]) for c in doc["cells"] if c["cell_type"] == "code")
-    assert "RUN_TRAINING = False" in code and "START_NEW_RUN = False" in code
+    assert "RUN_TRAINING = False" in code and "START_NEW_RUN = True" in code
+    assert f"SEGMENT_HOURS = {hours}" in code
     assert "CUDA_VISIBLE_DEVICES='0'" in code
+    assert f"FOLD, PHI = {fold!r}, {phi!r}" in code

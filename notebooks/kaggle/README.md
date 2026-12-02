@@ -1,8 +1,7 @@
 # Kaggle M2/F6/mid handoff
 
-For the current **saved F1 uncertainty analysis**, use [the CPU notebook](forecast_uncertainty_v1.ipynb)
-and [guide](../../docs/forecast_uncertainty_run.md). Prepared, NOT RUN. Choose accelerator None.
-It resamples saved M1/B1/B3 errors without loading models or repeating training.
+The **saved F1 uncertainty analysis** is complete. Its [verified results](../../docs/forecast_uncertainty_review.md)
+and [CPU notebook](forecast_uncertainty_v1.ipynb) preserve the completed execution and recovery route.
 
 For the completed **frozen H2 M1 diagnostic**, retain [the notebook](checkpoint_diagnostics_v1.ipynb) and
 [diagnostic guide](../../docs/checkpoint_diagnostics_run.md). Its full export is now verified. Retain this

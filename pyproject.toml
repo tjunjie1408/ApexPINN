@@ -55,3 +55,14 @@ select = ["E", "F", "I", "UP", "B", "NPY"]
 # unchanged (PLAN T5, S1b v1 outcome; RECORD.md Decision 2). Replace with an AST-based digest at the
 # first planned physics change.
 exclude = ["src/apexpinn/physics/residuals.py"]
+
+[tool.basedpyright]
+exclude = [
+    "**/__pycache__",
+    ".venv",
+    "data",
+    "outputs",
+    "runs",
+    "artifacts",
+    "checkpoints"
+]
