@@ -11,7 +11,7 @@ from hypothesis import strategies as st
 from apexpinn.contracts import load_decisions
 from apexpinn.data import manifest as mf
 from apexpinn.data.guards import OriginRejected, audit_origins, slice_at_origin
-from apexpinn.data.silver import build_silver, main
+from apexpinn.data.silver import PRIMARY_KEY, build_silver, main
 
 ROOT = Path(__file__).resolve().parents[1]
 DECISIONS = load_decisions(ROOT / "configs/decisions_v1.yaml")
@@ -389,3 +389,36 @@ def test_recorded_proxy_inputs_retained_and_input_order_does_not_matter():
     )
     pd.testing.assert_frame_equal(frame, shuffled)
     pd.testing.assert_frame_equal(before, laps)
+
+
+def test_missing_stint_metadata_excludes_event_without_fabricating_stints():
+    laps, _, _ = bronze_fixture()
+    laps.loc[:4, "Stint"] = np.nan
+    laps.loc[:4, "Compound"] = None
+    frame = silver_fixture(laps)
+    assert not frame["event_is_dry"].any()
+    assert not frame["is_scored_lap"].any()
+    assert frame.loc[:4, "stint_id"].str.endswith(":missing").all()
+    assert frame.loc[1:4, "exclusion_reason"].eq("missing_stint").all()
+    assert frame.loc[5:, "exclusion_reason"].eq("missing_stint_metadata").all()
+    assert not frame[list(PRIMARY_KEY)].isna().any().any()
+    assert not frame.duplicated(list(PRIMARY_KEY)).any()
+
+    for bad_val in (0.0, -1.0, 1.5, np.inf):
+        bad_laps, _, _ = bronze_fixture()
+        bad_laps.loc[3, "Stint"] = bad_val
+        with pytest.raises(ValueError, match="Stint must contain finite positive integers"):
+            silver_fixture(bad_laps)
+
+    dec_laps, _, _ = bronze_fixture()
+    dec_laps.loc[3, "Stint"] = 2.0
+    dec_laps.loc[4, "Stint"] = 1.0
+    with pytest.raises(ValueError, match="Stint.*monotonic"):
+        silver_fixture(dec_laps)
+
+    mixed_dec_laps, _, _ = bronze_fixture()
+    mixed_dec_laps.loc[:1, "Stint"] = np.nan
+    mixed_dec_laps.loc[3, "Stint"] = 2.0
+    mixed_dec_laps.loc[4, "Stint"] = 1.0
+    with pytest.raises(ValueError, match="Stint.*monotonic"):
+        silver_fixture(mixed_dec_laps)

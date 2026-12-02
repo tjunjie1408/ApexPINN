@@ -121,10 +121,27 @@ def build_silver(
     if raw.empty:
         raise ValueError("laps must not be empty")
     _require_columns(raw, ("Stint", *LAP_COLUMNS), "laps")
-    raw["Stint"] = _positive_ints(raw["Stint"], "Stint")
-    raw = raw.sort_values(["DriverNumber", "LapNumber"], kind="stable").reset_index(drop=True)
-    if raw.groupby("DriverNumber")["Stint"].diff().lt(0).any():
-        raise ValueError("Stint identifiers must be monotonic within each driver")
+    stint_numeric = pd.to_numeric(raw["Stint"], errors="raise")
+    missing_stint = stint_numeric.isna()
+    event_has_missing_stint = bool(missing_stint.any())
+    if event_has_missing_stint:
+        present = stint_numeric.loc[~missing_stint]
+        if len(present) and (
+            not np.isfinite(present).all() or (present < 1).any() or (present % 1 != 0).any()
+        ):
+            raise ValueError("Stint must contain finite positive integers")
+        raw = raw.sort_values(["DriverNumber", "LapNumber"], kind="stable").reset_index(drop=True)
+        stint_sorted = pd.to_numeric(raw["Stint"], errors="raise")
+        present_sorted = stint_sorted.dropna()
+        if present_sorted.groupby(raw.loc[present_sorted.index, "DriverNumber"]).diff().lt(0).any():
+            raise ValueError("Stint identifiers must be monotonic within each driver")
+        stint_label = stint_sorted.map(lambda v: "missing" if pd.isna(v) else str(int(v)))
+    else:
+        raw["Stint"] = _positive_ints(raw["Stint"], "Stint")
+        raw = raw.sort_values(["DriverNumber", "LapNumber"], kind="stable").reset_index(drop=True)
+        if raw.groupby("DriverNumber")["Stint"].diff().lt(0).any():
+            raise ValueError("Stint identifiers must be monotonic within each driver")
+        stint_label = raw["Stint"].astype(str)
     telem = _lap_keys(telemetry, "telemetry")
     _require_columns(telem, TELEMETRY_COLUMNS, "telemetry")
     keys = ["DriverNumber", "LapNumber"]
@@ -146,16 +163,20 @@ def build_silver(
     observed_compound = raw["Compound"].astype("string").str.upper()
     compound_c = observed_compound.map(allocation)
     known_dry = observed_compound.isin(("HARD", "MEDIUM", "SOFT"))
-    event_is_dry = bool(known_dry.all())
+    event_is_dry = bool(known_dry.all()) and not event_has_missing_stint
     invalid_time = ~np.isfinite(raw["LapTime_s"]) | raw["LapTime_s"].le(0)
     reasons = reasons.mask(reasons.eq("") & invalid_time, "invalid_lap_time")
+    reasons = reasons.mask(reasons.eq("") & stint_label.eq("missing"), "missing_stint")
     reasons = reasons.mask(reasons.eq("") & compound_c.isna(), "unknown_compound")
-    # A wet race remains inspectable in Silver, but never contributes dry-race scoring rows.
+    # A wet or incomplete-metadata race remains inspectable in Silver, never supplying dry-race scoring rows.
     if not event_is_dry:
-        reasons = reasons.mask(
-            reasons.eq(""),
-            "wet_event" if observed_compound.isin(WET_COMPOUNDS).any() else "unknown_event_compounds",
-        )
+        if observed_compound.isin(WET_COMPOUNDS).any():
+            event_reason = "wet_event"
+        elif event_has_missing_stint:
+            event_reason = "missing_stint_metadata"
+        else:
+            event_reason = "unknown_event_compounds"
+        reasons = reasons.mask(reasons.eq(""), event_reason)
 
     season_text, circuit = event_id.split("_", 1)
     if circuit not in decisions.circuit_to_fold:
@@ -166,7 +187,7 @@ def build_silver(
             "season": int(season_text),
             "circuit_id": circuit,
             "driver_id": raw["DriverNumber"],
-            "stint_id": event_id + ":" + raw["DriverNumber"] + ":" + raw["Stint"].astype(str),
+            "stint_id": event_id + ":" + raw["DriverNumber"] + ":" + stint_label,
             "lap_number": raw["LapNumber"],
             "race_lap": raw["LapNumber"],
             "race_length": int(raw["LapNumber"].max()),
