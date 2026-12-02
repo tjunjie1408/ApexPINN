@@ -70,12 +70,17 @@ def test_export_paper_artifacts_deterministic_in_tmp(tmp_path: Path) -> None:
     assert "\\newcommand{\\ApexStageTwoRawHardPct}{100.0\\%}" in macros_text
     assert "\\newcommand{\\ApexTableStageTwoPooledForecasts}" in tables_text
     assert "\\newcommand{\\ApexTableStageTwoFoldAudit}" in tables_text
+    assert "\\newcommand{\\ApexTSixteenGlobalSpeedupWarm}{510.7x}" in macros_text
+    assert "\\newcommand{\\ApexTSixteenLocalSpeedupWarm}{617.7x}" in macros_text
+    assert "\\newcommand{\\ApexTableBenchmarkTSixteen}" in tables_text
 
 
 def test_zero_unicode_em_dash_in_release_and_paper_sources() -> None:
     targets = [
         REPO_ROOT / "configs/release_manifest_v1.yaml",
         REPO_ROOT / "docs/publication.md",
+        REPO_ROOT / "docs/status.md",
+        REPO_ROOT / "reports/benchmark.md",
         REPO_ROOT / "paper/main.tex",
         REPO_ROOT / "paper/appendix.tex",
         *sorted((REPO_ROOT / "paper/sections").glob("*.tex")),

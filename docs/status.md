@@ -9,7 +9,7 @@ error; a favorable OOD/ID ratio does not establish useful accuracy. The separate
 audit now verifies B1's complete archive and all B3 model/checkpoint/core artifacts. B3's per-origin
 cache collection remains on Drive, outside that independent core backup. Native baseline resume
 replay remains unestablished. At the 2026-11-18 snapshot H2/G2/P2 were open; on 2026-12-02, user
-pivot `P2` was decided as `R2` (`experiments/pivots.md`), the 2025 `C6` policy (`configs/holdout_2025_r2_policy_v1.yaml`) and zero-fit 30-member `R2` (`T14`) frozen predictor bundle were prepared pre-holdout, and the 2025 temporal holdout (`T18`) remains sealed.
+pivot `P2` was decided as `R2` (`experiments/pivots.md`), the 2025 `C6` policy (`configs/holdout_2025_r2_policy_v1.yaml`) and zero-fit 30-member `R2` (`T14`) frozen predictor bundle were committed locally pre-holdout (`407915e`), the `T16` CPU hardware-simulator benchmark completed (`reports/benchmark.md`, GPU rows `NOT RUN`), the zero-fit `T18` evaluator passed synthetic verification (`SEALED_NOT_RUN`), and live 2025 Bronze extraction is blocked upstream pending user F1TV authentication (1/24 `2025_suzuka` cached).
 
 The separate [M1 diagnostic design](checkpoint_diagnostics_v1.md) is declared before diagnostic execution.
 It compares saved versus analytically profiled training offsets, audits archived loss scales and
@@ -84,9 +84,8 @@ clean calibration for all folds, repair Monaco or establish superiority over B0.
    bundle and completed calibration notebook retain their respective preparation/execution lineage.
 2. Resolve the remaining T13 comparisons, ablations, sensitivity work, within-known-circuit
    validation and the user's P2 decision. One completed mid-phi M2 sweep would not close all of G2.
-3. Implement and verify the frozen predictor and pit-strategy simulator/benchmarks.
-4. Resolve the holdout protocol, freeze the selected model and then perform the one-time temporal
-   holdout evaluation. Existing development results do not stand in for this test.
+3. Optional WSL2/GPU verification for the `T16` simulator timing table (`reports/benchmark.md`; CPU float64 benchmark complete, GPU rows `NOT RUN`).
+4. Complete authenticated FastF1 Bronze extraction for the remaining 23/24 2025 holdout races and then run the one-time `T18` temporal holdout evaluation (`scripts/run_holdout_2025.py`). Existing development results do not stand in for this test.
 5. Release reproducible source, selected data and model artifacts with cards, hashes and a tested
    download/load path. The intended GitHub/Hugging Face releases are not completed by local cleanup.
 

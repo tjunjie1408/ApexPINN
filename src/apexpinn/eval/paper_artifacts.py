@@ -21,6 +21,7 @@ INPUT_RELATIVE_PATHS = {
     "route_a_stage1_review": Path("data/reviews/route_a_stage1_f4_review_20261125/review.json"),
     "route_a_stage1b_review": Path("data/reviews/route_a_stage1b_h2_review_20261127/review.json"),
     "route_a_stage2_pooled": Path("data/reviews/route_a_stage2_pooled_6fold_20261202/review.json"),
+    "t16_benchmark": Path("data/reviews/benchmark_t16_20261202/benchmark.json"),
     "release_manifest": DEFAULT_MANIFEST_PATH,
 }
 
@@ -132,6 +133,7 @@ def collect_paper_metrics(repo_root: Path) -> dict[str, Any]:
     s1_rev = _read_json(resolved["route_a_stage1_review"])
     s1b_rev = _read_json(resolved["route_a_stage1b_review"])
     s2_rev = _read_json(resolved["route_a_stage2_pooled"])
+    t16 = _read_json(resolved["t16_benchmark"])
 
     g0_pop = g0["population"]
     s1_m1 = dn["main_fits"]["M1"]
@@ -171,6 +173,10 @@ def collect_paper_metrics(repo_root: Path) -> dict[str, Any]:
     s2_prim = s2_gc["cohorts"]["primary"]
     s2_sec = s2_gc["cohorts"]["secondary"]
     s2_h4 = s2_gc["h4"]["primary"]
+
+    t16_rows = {str(r["workload"]["name"]): r for r in t16["rows"]}
+    t16_global = t16_rows["canonical_route_a_global"]
+    t16_local = t16_rows["local_o8_window"]
 
     sources = {
         key: {"path": rel.as_posix(), "sha256": digest(resolved[key])}
@@ -322,6 +328,40 @@ def collect_paper_metrics(repo_root: Path) -> dict[str, Any]:
             "h4_v1": dict(s2_h4["m2_v1_db_0.3"]),
             "table_crossover_summary": dict(s2_gc["table_crossover_summary"]),
         },
+        "t16_benchmark": {
+            "device_string": str(t16["versions"]["device_string"]),
+            "versions": dict(t16["versions"]),
+            "global": {
+                "n_strategies": int(t16_global["workload"]["n_strategies"]),
+                "n_rollouts": int(t16_global["workload"]["n_rollouts"]),
+                "race_length": int(t16_global["workload"]["race_length"]),
+                "n_members": int(t16_global["workload"]["n_members"]),
+                "warm_runs": int(t16_global["warm_runs"]),
+                "compile_s": float(t16_global["compile_s"]),
+                "warm_median_s": float(t16_global["warm_median_s"]),
+                "transfer_s": float(t16_global["transfer_s"]),
+                "end_to_end_jax_median_s": float(t16_global["end_to_end_jax_median_s"]),
+                "numpy_reference_s": float(t16_global["numpy_reference_s"]),
+                "speedup_warm_vs_numpy": float(t16_global["speedup_warm_vs_numpy"]),
+                "speedup_end_to_end_vs_numpy": float(t16_global["speedup_end_to_end_vs_numpy"]),
+                "parity_max_abs_diff_s": float(t16_global["parity_max_abs_diff_s"]),
+            },
+            "local": {
+                "n_strategies": int(t16_local["workload"]["n_strategies"]),
+                "n_rollouts": int(t16_local["workload"]["n_rollouts"]),
+                "race_length": int(t16_local["workload"]["race_length"]),
+                "n_members": int(t16_local["workload"]["n_members"]),
+                "warm_runs": int(t16_local["warm_runs"]),
+                "compile_s": float(t16_local["compile_s"]),
+                "warm_median_s": float(t16_local["warm_median_s"]),
+                "transfer_s": float(t16_local["transfer_s"]),
+                "end_to_end_jax_median_s": float(t16_local["end_to_end_jax_median_s"]),
+                "numpy_reference_s": float(t16_local["numpy_reference_s"]),
+                "speedup_warm_vs_numpy": float(t16_local["speedup_warm_vs_numpy"]),
+                "speedup_end_to_end_vs_numpy": float(t16_local["speedup_end_to_end_vs_numpy"]),
+                "parity_max_abs_diff_s": float(t16_local["parity_max_abs_diff_s"]),
+            },
+        },
     }
 
 
@@ -405,6 +445,10 @@ def render_metrics_macros_tex(metrics: Mapping[str, Any]) -> str:
     st2_h4r = st2["h4_raw"]
     st2_h4v = st2["h4_v1"]
     st2_src = "route_a_stage2_pooled_6fold_20261202/review.json"
+    t16 = metrics["t16_benchmark"]
+    t16g = t16["global"]
+    t16l = t16["local"]
+    t16_src = "benchmark_t16_20261202/benchmark.json"
 
     macros: list[tuple[str, str, str]] = [
         ("ApexLicenseName", str(metrics["license"]), "configs/release_manifest_v1.yaml"),
@@ -860,6 +904,26 @@ def render_metrics_macros_tex(metrics: Mapping[str, Any]) -> str:
             _fmt_num(st2_h4v["global_pit_shift_m2_ens_mean"]["mean_tau"], 4),
             st2_src,
         ),
+        ("ApexTSixteenWarmRunsN", f"{t16g['warm_runs']}", t16_src),
+        ("ApexTSixteenRolloutsN", f"{t16g['n_rollouts']}", t16_src),
+        ("ApexTSixteenRaceLapsN", f"{t16g['race_length']}", t16_src),
+        ("ApexTSixteenMembersN", f"{t16g['n_members']}", t16_src),
+        ("ApexTSixteenGlobalStratN", f"{t16g['n_strategies']:,}", t16_src),
+        ("ApexTSixteenGlobalCompileS", _fmt_num(t16g["compile_s"], 3), t16_src),
+        ("ApexTSixteenGlobalWarmMs", _fmt_num(t16g["warm_median_s"] * 1000.0, 2), t16_src),
+        ("ApexTSixteenGlobalTransferMs", _fmt_num(t16g["transfer_s"] * 1000.0, 3), t16_src),
+        ("ApexTSixteenGlobalEtoEMs", _fmt_num(t16g["end_to_end_jax_median_s"] * 1000.0, 2), t16_src),
+        ("ApexTSixteenGlobalNumpyS", _fmt_num(t16g["numpy_reference_s"], 3), t16_src),
+        ("ApexTSixteenGlobalSpeedupWarm", f"{t16g['speedup_warm_vs_numpy']:.1f}x", t16_src),
+        ("ApexTSixteenGlobalSpeedupEtoE", f"{t16g['speedup_end_to_end_vs_numpy']:.1f}x", t16_src),
+        ("ApexTSixteenLocalStratN", f"{t16l['n_strategies']:,}", t16_src),
+        ("ApexTSixteenLocalCompileS", _fmt_num(t16l["compile_s"], 3), t16_src),
+        ("ApexTSixteenLocalWarmMs", _fmt_num(t16l["warm_median_s"] * 1000.0, 2), t16_src),
+        ("ApexTSixteenLocalTransferMs", _fmt_num(t16l["transfer_s"] * 1000.0, 3), t16_src),
+        ("ApexTSixteenLocalEtoEMs", _fmt_num(t16l["end_to_end_jax_median_s"] * 1000.0, 2), t16_src),
+        ("ApexTSixteenLocalNumpyS", _fmt_num(t16l["numpy_reference_s"], 3), t16_src),
+        ("ApexTSixteenLocalSpeedupWarm", f"{t16l['speedup_warm_vs_numpy']:.1f}x", t16_src),
+        ("ApexTSixteenLocalSpeedupEtoE", f"{t16l['speedup_end_to_end_vs_numpy']:.1f}x", t16_src),
     ]
 
     lines = [
@@ -1110,6 +1174,55 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
             ),
             "    \\midrule",
             *fold_rows,
+            "    \\bottomrule",
+            "  \\end{tabular}",
+            "\\end{table}%",
+            "}",
+            "",
+        ]
+    )
+
+    t16 = metrics["t16_benchmark"]
+    t16g = t16["global"]
+    t16l = t16["local"]
+    t16_ver = t16["versions"]
+    parts.extend(
+        [
+            "\\newcommand{\\ApexTableBenchmarkTSixteen}{%",
+            "\\begin{table}[t]",
+            "  \\centering",
+            (
+                "  \\caption{Hardware simulator throughput (\\texttt{T16}, \\texttt{cpu:0} "
+                f"float64, JAX \\texttt{{{t16_ver['jax']}}} vs.\\ NumPy \\texttt{{{t16_ver['numpy']}}}) "
+                "on 30-member frozen \\texttt{R2} tables (\\texttt{2024\\_bahrain}, "
+                f"$L={t16g['race_length']}$, {t16g['n_rollouts']} CRN rollouts, {t16g['warm_runs']} warm "
+                "runs synced via \\texttt{jax.block\\_until\\_ready}; max JAX--NumPy difference "
+                "$0.00\\,\\mathrm{s}$ on both workloads). Local WSL2 and remote datacenter GPU rows "
+                "remain \\texttt{NOT RUN}.}"
+            ),
+            "  \\label{tab:t16_benchmark}",
+            "  \\footnotesize",
+            "  \\setlength{\\tabcolsep}{2.5pt}",
+            "  \\begin{tabular}{lrrrrrrrr}",
+            "    \\toprule",
+            (
+                "    Workload & Strat. & Comp.(s) & Warm(ms) & Trans.(ms) & "
+                "E2E(ms) & NumPy(s) & Warm Sp. & E2E Sp. \\\\"
+            ),
+            "    \\midrule",
+            (
+                f"    Global \\texttt{{Route A}} & {t16g['n_strategies']:,} & {t16g['compile_s']:.3f} & "
+                f"{t16g['warm_median_s'] * 1000.0:.2f} & {t16g['transfer_s'] * 1000.0:.3f} & "
+                f"{t16g['end_to_end_jax_median_s'] * 1000.0:.2f} & {t16g['numpy_reference_s']:.3f} & "
+                f"{t16g['speedup_warm_vs_numpy']:.1f}x & {t16g['speedup_end_to_end_vs_numpy']:.1f}x \\\\"
+            ),
+            (
+                f"    Local \\texttt{{O8}} ($\\pm 10$) & {t16l['n_strategies']:,} & "
+                f"{t16l['compile_s']:.3f} & "
+                f"{t16l['warm_median_s'] * 1000.0:.2f} & {t16l['transfer_s'] * 1000.0:.3f} & "
+                f"{t16l['end_to_end_jax_median_s'] * 1000.0:.2f} & {t16l['numpy_reference_s']:.3f} & "
+                f"{t16l['speedup_warm_vs_numpy']:.1f}x & {t16l['speedup_end_to_end_vs_numpy']:.1f}x \\\\"
+            ),
             "    \\bottomrule",
             "  \\end{tabular}",
             "\\end{table}%",
