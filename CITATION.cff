@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "If you use this software, synthetic benchmarks, or research checkpoints, please cite it as below."
+title: "ApexPINN: Physics-Informed Tire-Degradation Forecasting and Pit-Strategy Simulation in JAX"
+type: software
+authors:
+  - family-names: Teo
+    given-names: Jun Jie
+repository-code: "https://github.com/tjunjie1408/ApexPINN"
+license: MIT
+keywords:
+  - physics-informed neural networks
+  - neural differential equations
+  - parameter identifiability
+  - JAX
+  - Formula 1 strategy simulation

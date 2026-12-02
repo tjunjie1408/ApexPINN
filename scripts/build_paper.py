@@ -1,0 +1,106 @@
+"""Compile paper/main.tex using native Windows MiKTeX pdflatex + bibtex (no Perl needed)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+from pathlib import Path
+
+from apexpinn.cloud.artifacts import digest, write_json
+
+LOG_FAILURE_PATTERNS = (
+    re.compile(r"^! ", re.MULTILINE),
+    re.compile(r"Undefined control sequence", re.IGNORECASE),
+    re.compile(r"LaTeX Warning: Reference .* undefined", re.IGNORECASE),
+    re.compile(r"LaTeX Warning: Citation .* undefined", re.IGNORECASE),
+    re.compile(r"There were undefined references", re.IGNORECASE),
+    re.compile(r"There were undefined citations", re.IGNORECASE),
+)
+BLG_FAILURE_PATTERNS = (
+    re.compile(r"error message", re.IGNORECASE),
+    re.compile(r"I found no \\bib(data|style) command", re.IGNORECASE),
+    re.compile(r"Warning--I didn't find a database entry", re.IGNORECASE),
+)
+
+
+def _run_step(cmd: list[str], cwd: Path, timeout_s: int = 180) -> None:
+    completed = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout_s)
+    if completed.returncode != 0:
+        tail = "\n".join((completed.stdout + "\n" + completed.stderr).splitlines()[-40:])
+        raise RuntimeError(f"command {' '.join(cmd)} failed (rc={completed.returncode}):\n{tail}")
+
+
+def _scan_logs(log_path: Path, blg_path: Path) -> list[str]:
+    issues: list[str] = []
+    if log_path.is_file():
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        for pat in LOG_FAILURE_PATTERNS:
+            for match in pat.finditer(log_text):
+                issues.append(f"main.log: {match.group(0)}")
+    else:
+        issues.append("missing main.log after compilation")
+
+    if blg_path.is_file():
+        blg_text = blg_path.read_text(encoding="utf-8", errors="replace")
+        for pat in BLG_FAILURE_PATTERNS:
+            for match in pat.finditer(blg_text):
+                issues.append(f"main.blg: {match.group(0)}")
+    else:
+        issues.append("missing main.blg after bibtex")
+    return issues
+
+
+def build_paper(paper_dir: Path, *, timeout_s: int = 180) -> dict[str, object]:
+    """Run pdflatex -> bibtex -> pdflatex x2 cleanly and verify logs and outputs."""
+    tex_file = paper_dir / "main.tex"
+    if not tex_file.is_file():
+        raise FileNotFoundError(f"missing LaTeX entrypoint: {tex_file}")
+
+    # Clear interrupted SyncTeX lock left by an aborted editor or compiler pass.
+    (paper_dir / "main.synctex(busy)").unlink(missing_ok=True)
+    pdflatex_cmd = ["pdflatex", "-synctex=1", "-interaction=nonstopmode", "-halt-on-error", "main.tex"]
+    _run_step(pdflatex_cmd, paper_dir, timeout_s=timeout_s)
+    _run_step(["bibtex", "main"], paper_dir, timeout_s=timeout_s)
+    _run_step(pdflatex_cmd, paper_dir, timeout_s=timeout_s)
+    _run_step(pdflatex_cmd, paper_dir, timeout_s=timeout_s)
+
+    log_path = paper_dir / "main.log"
+    blg_path = paper_dir / "main.blg"
+    issues = _scan_logs(log_path, blg_path)
+    if issues:
+        raise RuntimeError("LaTeX log check failed:\n" + "\n".join(issues))
+
+    pdf_path = paper_dir / "main.pdf"
+    synctex_path = paper_dir / "main.synctex.gz"
+    if not pdf_path.is_file() or pdf_path.stat().st_size == 0:
+        raise RuntimeError(f"missing or empty PDF output: {pdf_path}")
+
+    version = subprocess.run(["pdflatex", "--version"], capture_output=True, text=True, check=True)
+    receipt: dict[str, object] = {
+        "schema": "apexpinn.paper_build_receipt/v1",
+        "compiler": version.stdout.splitlines()[0].strip() if version.stdout else "pdflatex",
+        "pdf_path": pdf_path.as_posix(),
+        "pdf_bytes": pdf_path.stat().st_size,
+        "pdf_sha256": digest(pdf_path),
+        "synctex_present": synctex_path.is_file() and synctex_path.stat().st_size > 0,
+        "unresolved_issues": [],
+    }
+    generated_dir = paper_dir / "generated"
+    generated_dir.mkdir(parents=True, exist_ok=True)
+    write_json(generated_dir / "build_receipt.json", receipt)
+    return receipt
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--paper-dir", type=Path, default=Path("paper"))
+    parser.add_argument("--timeout", type=int, default=180)
+    args = parser.parse_args()
+    receipt = build_paper(args.paper_dir.resolve(), timeout_s=args.timeout)
+    print(json.dumps(receipt, indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -20,15 +20,22 @@ data/model allowlists. Preserve historical archives locally for compatible prepa
 
 ## Hugging Face: dataset release
 
-Use a dataset repository for the selected, versioned data release. Include a dataset card describing
-provenance, event/season selection, schema, units, exclusions, fold assignment, training-only normalization,
-proxy limitations and the difference between development data and the untouched temporal holdout.
-Use Parquet and machine-readable file hashes; keep a manifest tied to the source/config revision.
+Use a dataset repository for the selected, versioned synthetic and derived-evaluation release. Under the
+settled project release policy (`configs/release_manifest_v1.yaml`), raw or row-level Formula 1 timing
+and telemetry data (`bronze`, `silver`, `gold_*`, and temporal holdout lap tables) are never pushed to
+any remote repository (neither public nor private, on GitHub or Hugging Face). Upstream data-access
+libraries such as FastF1 carry an MIT software license for code only; users who want raw lap and telemetry
+feeds regenerate them locally via FastF1 from their own environment.
 
-Dataset redistribution terms remain to be established before publication. A data-access library's
-software license does not by itself establish the terms for redistributing all upstream data.
-No dataset license has been selected by this preparation.
-Code and model licenses are separate release decisions; this cleanup does not introduce a license grant.
+Publish only:
+1. Self-generated synthetic benchmarks (`S1` records, truth metadata, and profile-likelihood tables);
+2. Aggregate evaluation artifacts (`ForecastRecord` metrics, paired bootstrap summaries, `H4` rank-stability
+   and simulator strategy summaries);
+3. Deterministic hash manifests (`manifest.json` SHA-256 digests) paired with exact FastF1 local-rebuild
+   instructions so independent users verify identical derived hashes.
+
+Repository code, synthetic/derived dataset artifacts, and released model weights are licensed under the
+**MIT** license (`LICENSE`, `CITATION.cff`).
 
 See [dataset cards](https://huggingface.co/docs/hub/datasets-cards) and
 [Hub license metadata](https://huggingface.co/docs/hub/repositories-licenses).

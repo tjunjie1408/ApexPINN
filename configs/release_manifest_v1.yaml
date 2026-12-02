@@ -1,0 +1,72 @@
+schema: "apexpinn.release_manifest/v1"
+status: "prepared_not_released"
+license: "MIT"
+copyright_holder: "Teo Jun Jie"
+copyright_year: 2026
+
+github_code:
+  repository: "https://github.com/tjunjie1408/ApexPINN"
+  allowed_paths:
+    - "src/"
+    - "scripts/"
+    - "configs/"
+    - "tests/"
+    - "notebooks/"
+    - "reports/"
+    - "paper/"
+    - "experiments/"
+    - "README.md"
+    - "LICENSE"
+    - "CITATION.cff"
+    - "pyproject.toml"
+    - "uv.lock"
+  forbidden_paths:
+    - "AGENTS.md"
+    - "RECORD.md"
+    - "PROJECT.md"
+    - "PRD.md"
+    - "PLAN.md"
+    - "GLOSSARY.md"
+    - "EXPERIMENTAL_BLUEPRINT.md"
+    - "DECISIONS_REVIEW.md"
+    - ".agents/"
+    - ".codegraph/"
+    - "data/cloud_handoffs/"
+
+huggingface_dataset:
+  suggested_repo: "apexpinn-artifacts"
+  license: "MIT"
+  allow_raw_f1_data_anywhere: false
+  raw_f1_redistribution_policy: "Users reconstruct raw F1 timing/telemetry feeds locally via FastF1; zero raw/row-level lap or telemetry tables are uploaded to public or private repositories."
+  allowed_artifact_prefixes:
+    - "experiments/s1/"
+    - "experiments/s1_smoke/"
+    - "experiments/g0_development_20261103/"
+    - "experiments/g1_real_20261103/"
+    - "data/reviews/simulator_route_a_v2_20261123/"
+    - "paper/generated/"
+    - "reports/"
+  forbidden_prefixes_anywhere:
+    - "data/bronze"
+    - "data/bronze_fresh"
+    - "data/silver"
+    - "data/gold"
+    - "data/holdout"
+    - ".fastf1_cache"
+
+huggingface_models:
+  suggested_repo: "apexpinn-models"
+  license: "MIT"
+  require_t14_before_frozen_claim: true
+  exclude_optimizer_resume_state: true
+  allowed_branches:
+    - "g1_baselines"
+    - "t13_m2_mid_loco"
+    - "route_a_m2_v1"
+    - "frozen_predictor_v1"
+  required_per_bundle_files:
+    - "static_spec.json"
+    - "normalizer.json"
+    - "calibration_sigma.json"
+    - "metrics_summary.json"
+    - "sha256_manifest.json"

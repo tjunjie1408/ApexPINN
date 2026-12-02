@@ -1,0 +1,1147 @@
+"""Pure exporters and release allowlist validators for the ApexPINN NeurIPS manuscript."""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Mapping, Sequence
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import yaml
+
+from apexpinn.cloud.artifacts import digest, write_json
+
+DEFAULT_MANIFEST_PATH = Path("configs/release_manifest_v1.yaml")
+INPUT_RELATIVE_PATHS = {
+    "derived_numbers": Path("reports/figures/derived_numbers.json"),
+    "g0_acceptance": Path("experiments/g0_development_20261103/acceptance.json"),
+    "g1_review": Path("experiments/g1_real_20261103/review.json"),
+    "route_a_eval": Path("data/reviews/simulator_route_a_v2_20261123/route_a_eval.json"),
+    "route_a_stage1_review": Path("data/reviews/route_a_stage1_f4_review_20261125/review.json"),
+    "route_a_stage1b_review": Path("data/reviews/route_a_stage1b_h2_review_20261127/review.json"),
+    "route_a_stage2_pooled": Path("data/reviews/route_a_stage2_pooled_6fold_20261202/review.json"),
+    "release_manifest": DEFAULT_MANIFEST_PATH,
+}
+
+
+def load_release_manifest(path: Path = DEFAULT_MANIFEST_PATH) -> dict[str, Any]:
+    """Load and sanity-check the declarative release allowlist and license policy."""
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, Mapping) or raw.get("schema") != "apexpinn.release_manifest/v1":
+        raise ValueError(f"unexpected release manifest schema in {path}")
+    return dict(raw)
+
+
+def _normalize_rel_path(item: str | Path) -> str:
+    text = str(item).replace("\\", "/").strip()
+    while text.startswith("./"):
+        text = text[2:]
+    return text.lstrip("/")
+
+
+def validate_release_candidate_paths(
+    paths: Sequence[str | Path],
+    manifest: Mapping[str, Any],
+    *,
+    target: str = "all",
+) -> list[str]:
+    """Reject raw F1 timing data, private planning docs, secrets, or resume checkpoints."""
+    hf_data = manifest.get("huggingface_dataset", {})
+    hf_models = manifest.get("huggingface_models", {})
+    gh_code = manifest.get("github_code", {})
+
+    forbidden_prefixes = tuple(_normalize_rel_path(p) for p in hf_data.get("forbidden_prefixes_anywhere", ()))
+    forbidden_private = tuple(_normalize_rel_path(p) for p in gh_code.get("forbidden_paths", ()))
+    exclude_opt = bool(hf_models.get("exclude_optimizer_resume_state", True))
+    allow_raw_anywhere = bool(hf_data.get("allow_raw_f1_data_anywhere", False))
+
+    violations: list[str] = []
+    for raw_item in paths:
+        norm = _normalize_rel_path(raw_item)
+        if not norm:
+            continue
+        posix = PurePosixPath(norm)
+        parts_lower = [part.casefold() for part in posix.parts]
+        name_lower = posix.name.casefold()
+
+        if ".." in posix.parts:
+            violations.append(f"path traversal not allowed: {norm}")
+            continue
+        if any(name_lower.endswith(suf) for suf in (".pem", ".env", ".key")) or ".aws" in parts_lower:
+            violations.append(f"secret/credential artifact forbidden: {norm}")
+            continue
+        if not allow_raw_anywhere and any(
+            norm.casefold().startswith(prefix.casefold()) for prefix in forbidden_prefixes
+        ):
+            violations.append(f"raw F1 timing/telemetry path forbidden in {target} releases: {norm}")
+            continue
+        if name_lower == "laps.parquet" or (
+            name_lower.endswith(".parquet") and any(tok in name_lower for tok in ("bronze", "silver", "gold"))
+        ):
+            violations.append(f"row-level F1 lap parquet forbidden in {target} releases: {norm}")
+            continue
+        if any(
+            norm.casefold() == f.casefold() or norm.casefold().startswith(f.casefold().rstrip("/") + "/")
+            for f in forbidden_private
+        ):
+            violations.append(f"local private/excluded path forbidden: {norm}")
+            continue
+        if exclude_opt and (
+            "opt_state" in name_lower or name_lower.endswith(".resume.txt") or "cloud_handoffs" in parts_lower
+        ):
+            violations.append(f"optimizer resume/handoff state forbidden in public bundle: {norm}")
+    return violations
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    return dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _find_g1_score(scores: Sequence[Mapping[str, Any]], model: str, horizon: int) -> Mapping[str, Any]:
+    for row in scores:
+        if row["model"] == model and int(row["horizon"]) == horizon:
+            return row
+    raise KeyError(f"missing G1 score for model={model}, horizon={horizon}")
+
+
+def _find_g1_paired(
+    rows: Sequence[Mapping[str, Any]],
+    model: str,
+    reference: str,
+    horizon: int,
+) -> Mapping[str, Any]:
+    for row in rows:
+        if row["model"] == model and row["reference"] == reference and int(row["horizon"]) == horizon:
+            return row
+    raise KeyError(f"missing G1 paired row for {model} vs {reference} h={horizon}")
+
+
+def collect_paper_metrics(repo_root: Path) -> dict[str, Any]:
+    """Extract verified manuscript metrics and input SHA-256 provenance from repo records."""
+    resolved = {key: repo_root / rel for key, rel in INPUT_RELATIVE_PATHS.items()}
+    for key, path in resolved.items():
+        if not path.is_file():
+            raise FileNotFoundError(f"required paper input missing ({key}): {path}")
+
+    manifest = load_release_manifest(resolved["release_manifest"])
+    dn = _read_json(resolved["derived_numbers"])
+    g0 = _read_json(resolved["g0_acceptance"])
+    g1 = _read_json(resolved["g1_review"])
+    ra = _read_json(resolved["route_a_eval"])
+    s1_rev = _read_json(resolved["route_a_stage1_review"])
+    s1b_rev = _read_json(resolved["route_a_stage1b_review"])
+    s2_rev = _read_json(resolved["route_a_stage2_pooled"])
+
+    g0_pop = g0["population"]
+    s1_m1 = dn["main_fits"]["M1"]
+    s1_m2 = dn["main_fits"]["M2"]
+    s1_prof = dn["profile"]
+
+    g1_mid = g1["studies"]["mid"]
+    g1_scores = {
+        model: {str(h): dict(_find_g1_score(g1_mid["scores"], model, h)) for h in (1, 3, 5, 10)}
+        for model in ("B0", "B1", "B2", "B3")
+    }
+    inner_ref = str(g1_mid.get("inner_reference", "B3"))
+    b0_vs_ref_h5 = dict(_find_g1_paired(g1_mid["paired_comparisons"], "B0", inner_ref, 5))
+    b1_vs_ref_h5 = dict(_find_g1_paired(g1_mid["paired_comparisons"], "B1", inner_ref, 5))
+
+    ra_sum = ra["summary"]
+    primary_arms = ra_sum["primary_arms"]
+    h2_arms = ra_sum["h2_2024_matched_arms"]
+    h4 = ra_sum["h4_global_primary"]
+    paired_boot = ra_sum["primary_b0_paired_bootstrap"]
+
+    s1_ga = s1_rev["gates"]["physics_identifiability"]["sub_gates"]
+    s1_gb = s1_rev["gates"]["forecast_parity"]
+    s1_gc = s1_rev["gates"]["raw_strategy_sanity"]
+    s1_arms = s1_gc["primary_arms"]
+    s1_h4 = s1_gc["sub_gates"]["h4_tau_vs_m2_v1"]
+
+    s1b_ga = s1b_rev["gates"]["physics_identifiability"]["sub_gates"]
+    s1b_gb = s1b_rev["gates"]["forecast_transfer"]
+    s1b_gc = s1b_rev["gates"]["strategy_transfer"]
+    s1b_h4 = s1b_gc["h4_descriptive_primary"]
+    s1b_cohorts = s1b_gc["cohorts"]
+
+    s2_ga = s2_rev["gates"]["physics_identifiability"]
+    s2_gb = s2_rev["gates"]["forecast_parity"]
+    s2_gc = s2_rev["gates"]["raw_strategy_sanity"]
+    s2_prim = s2_gc["cohorts"]["primary"]
+    s2_sec = s2_gc["cohorts"]["secondary"]
+    s2_h4 = s2_gc["h4"]["primary"]
+
+    sources = {
+        key: {"path": rel.as_posix(), "sha256": digest(resolved[key])}
+        for key, rel in INPUT_RELATIVE_PATHS.items()
+    }
+
+    return {
+        "schema": "apexpinn.paper_metrics/v1",
+        "license": manifest["license"],
+        "sources": sources,
+        "g0": {
+            "configured_events": int(g0_pop["configured_events"]),
+            "eligible_events": int(g0_pop["eligible_events"]),
+            "eligible_circuits": int(g0_pop["eligible_circuits"]),
+            "stints": int(g0_pop["stints"]),
+            "usable_laps": int(g0_pop["usable_laps"]),
+            "lap_rows": int(g0_pop["lap_rows"]),
+        },
+        "s1": {
+            "m1_seed0_res_ratio": float(s1_m1["residual_ratio"]),
+            "m2_seed0_res_ratio": float(s1_m2["residual_ratio"]),
+            "m1_seed0_rho_c3_abs_pct": abs(float(s1_m1["rel_error"]["rho_c[C3]"])) * 100.0,
+            "m2_seed0_rho_c3_abs_pct": abs(float(s1_m2["rel_error"]["rho_c[C3]"])) * 100.0,
+            "m1_seed0_rel_error": {k: float(v) for k, v in s1_m1["rel_error"].items()},
+            "m2_seed0_rel_error": {k: float(v) for k, v in s1_m2["rel_error"].items()},
+            "profile_n_obs": int(s1_prof["n_obs"]),
+            "profile_n_params": int(s1_prof["n_params"]),
+        },
+        "g1_mid": {
+            "inner_reference": inner_ref,
+            "scores": g1_scores,
+            "b0_vs_b3_h5": {
+                "estimate_pct": float(b0_vs_ref_h5["estimate"]) * 100.0,
+                "ci_low_pct": float(b0_vs_ref_h5["ci_low"]) * 100.0,
+                "ci_high_pct": float(b0_vs_ref_h5["ci_high"]) * 100.0,
+                "n_races": int(b0_vs_ref_h5["n_races"]),
+                "n_stints": int(b0_vs_ref_h5["n_stints"]),
+            },
+            "b1_vs_b3_h5": {
+                "estimate_pct": float(b1_vs_ref_h5["estimate"]) * 100.0,
+                "ci_low_pct": float(b1_vs_ref_h5["ci_low"]) * 100.0,
+                "ci_high_pct": float(b1_vs_ref_h5["ci_high"]) * 100.0,
+            },
+        },
+        "route_a": {
+            "wall_time_s": float(ra_sum["wall_time_s"]),
+            "primary_events": int(ra_sum["primary_clean_events"]),
+            "primary_b0_paired_events": int(ra_sum["primary_b0_paired_events"]),
+            "secondary_events": int(ra_sum["secondary_events"]),
+            "arms": {
+                name: dict(primary_arms[name])
+                for name in (
+                    "global_m2_v1_db_0.3_mean",
+                    "global_m2_emp_pava_mean",
+                    "global_m2_emp_pava_p90",
+                    "global_b0_emp_pava_mean",
+                    "global_naive_midpoint",
+                )
+            },
+            "paired_boot_mean": dict(paired_boot["mean"]),
+            "paired_boot_pninety": dict(paired_boot["p90"]),
+            "h2_2024": {
+                name: dict(h2_arms[name])
+                for name in (
+                    "global_m2_emp_pava_mean",
+                    "global_m2_h2_sev_emp_pava_mean",
+                    "global_b0_emp_pava_mean",
+                    "global_b0_h2_sev_emp_pava_mean",
+                )
+            },
+            "h4": {
+                name: dict(h4[name])
+                for name in (
+                    "global_boot_m2_ens5_mean",
+                    "global_boot_m2_ens5_p90",
+                    "global_boot_m2_single1_point",
+                    "global_pit_shift_m2_ens_mean",
+                )
+            },
+        },
+        "stage1_f4": {
+            "verdict": str(s1_rev["verdict"]),
+            "failed_gates": list(s1_rev["failed_gates"]),
+            "n_paired_circuits": int(s1_ga["severity_slope_pearson_r_gt_0p5"]["n_paired_circuits"]),
+            "sev_slope_r": float(s1_ga["severity_slope_pearson_r_gt_0p5"]["ensemble_pearson_r"]),
+            "horizons": {str(h): dict(s1_gb["horizons"][str(h)]) for h in (1, 3, 5, 10)},
+            "raw_mean": dict(s1_arms["global_m2_route_a_raw_mean"]),
+            "raw_p90": dict(s1_arms["global_m2_route_a_raw_p90"]),
+            "v1_mean": dict(s1_arms["global_m2_v1_db_0.3_mean"]),
+            "pava_mean": dict(s1_arms["global_m2_emp_pava_mean"]),
+            "h4_raw": dict(s1_h4["route_a_raw"]),
+            "h4_v1": dict(s1_h4["m2_v1_db_0.3"]),
+        },
+        "stage1b_h2": {
+            "verdict": str(s1b_rev["verdict"]),
+            "failed_gates": list(s1b_rev["failed_gates"]),
+            "n_paired_circuits": int(s1b_ga["severity_slope_pearson_r_gt_0p5"]["n_paired_circuits"]),
+            "sev_slope_r": float(s1b_ga["severity_slope_pearson_r_gt_0p5"]["ensemble_pearson_r"]),
+            "min_rho_margin": float(
+                s1b_ga["strict_wear_ordering_above_2x_floor"]["min_rho_margin_over_2x_floor"]
+            ),
+            "horizons": {str(h): dict(s1b_gb["horizons"][str(h)]) for h in (1, 3, 5, 10)},
+            "n_events_total": int(s1b_gc["n_events_total"]),
+            "n_primary_events": int(s1b_gc["n_primary_events"]),
+            "n_primary_twostop": int(s1b_gc["n_primary_2stop_events"]),
+            "n_primary_onestop": int(s1b_gc["n_primary_1stop_events"]),
+            "n_secondary_events": int(s1b_gc["n_secondary_events"]),
+            "primary_twostop_learned_mean": dict(
+                s1b_cohorts["primary_actual_2stop"]["global_m2_route_a_h2_learned_mean"]
+            ),
+            "primary_twostop_unit_mean": dict(
+                s1b_cohorts["primary_actual_2stop"]["global_m2_route_a_h2_unit_mean"]
+            ),
+            "primary_onestop_learned_mean": dict(
+                s1b_cohorts["primary_actual_1stop"]["global_m2_route_a_h2_learned_mean"]
+            ),
+            "primary_onestop_unit_mean": dict(
+                s1b_cohorts["primary_actual_1stop"]["global_m2_route_a_h2_unit_mean"]
+            ),
+            "primary_all_learned_mean": dict(s1b_cohorts["primary_all"]["global_m2_route_a_h2_learned_mean"]),
+            "primary_all_unit_mean": dict(s1b_cohorts["primary_all"]["global_m2_route_a_h2_unit_mean"]),
+            "secondary_learned_mean": dict(s1b_cohorts["secondary"]["global_m2_route_a_h2_learned_mean"]),
+            "secondary_unit_mean": dict(s1b_cohorts["secondary"]["global_m2_route_a_h2_unit_mean"]),
+            "h4_learned": dict(s1b_h4["learned"]),
+            "h4_unit": dict(s1b_h4["unit"]),
+        },
+        "stage2_pooled": {
+            "verdict": str(s2_rev["verdict"]),
+            "failed_gates": list(s2_rev["failed_gates"]),
+            "per_fold": list(s2_rev["per_fold"]),
+            "physics": dict(s2_ga),
+            "horizons": {str(h): dict(s2_gb["horizons"][str(h)]) for h in (1, 3, 5, 10)},
+            "regimes": dict(s2_gb["regimes"]),
+            "n_events_total": int(s2_gc["n_events_total"]),
+            "n_primary_events": int(s2_gc["n_primary_events"]),
+            "n_primary_onestop": int(s2_gc["n_primary_1stop"]),
+            "n_primary_twostop": int(s2_gc["n_primary_2stop"]),
+            "n_secondary_events": int(s2_gc["n_secondary_events"]),
+            "raw_mean": dict(s2_prim["global_m2_route_a_raw_mean"]),
+            "raw_p90": dict(s2_prim["global_m2_route_a_raw_p90"]),
+            "v1_mean": dict(s2_prim["global_m2_v1_db_0.3_mean"]),
+            "pava_mean": dict(s2_prim["global_m2_emp_pava_mean"]),
+            "b0_mean": dict(s2_prim["global_b0_emp_pava_mean"]),
+            "secondary_raw_mean": dict(s2_sec["global_m2_route_a_raw_mean"]),
+            "secondary_v1_mean": dict(s2_sec["global_m2_v1_db_0.3_mean"]),
+            "paired_vs_v1": dict(s2_gc["paired_bootstrap"]["primary_raw_mean_vs_m2_v1_mean"]),
+            "paired_vs_b0": dict(s2_gc["paired_bootstrap"]["primary_raw_mean_vs_b0_pava_mean"]),
+            "h4_raw": dict(s2_h4["route_a_raw"]),
+            "h4_v1": dict(s2_h4["m2_v1_db_0.3"]),
+            "table_crossover_summary": dict(s2_gc["table_crossover_summary"]),
+        },
+    }
+
+
+def _fmt_num(value: float, digits: int = 3) -> str:
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite metric value: {value}")
+    return f"{value:.{digits}f}"
+
+
+def _fmt_pct(fraction: float, digits: int = 1) -> str:
+    return f"{fraction * 100.0:.{digits}f}\\%"
+
+
+def _fmt_signed_pct(fraction: float, digits: int = 2) -> str:
+    sign = "+" if fraction >= 0 else ""
+    return f"{sign}{fraction * 100.0:.{digits}f}\\%"
+
+
+def render_metrics_macros_tex(metrics: Mapping[str, Any]) -> str:
+    """Render alphabetic-only LaTeX macros from collected metrics."""
+    g0 = metrics["g0"]
+    s1 = metrics["s1"]
+    g1_scores = metrics["g1_mid"]["scores"]
+    b0_vs_b3 = metrics["g1_mid"]["b0_vs_b3_h5"]
+    ra = metrics["route_a"]
+    arms = ra["arms"]
+    h2 = ra["h2_2024"]
+    h4 = ra["h4"]
+    pb_mean = ra["paired_boot_mean"]
+    pb_p90 = ra["paired_boot_pninety"]
+    st1 = metrics["stage1_f4"]
+    st1_h5 = st1["horizons"]["5"]
+    st1_h1 = st1["horizons"]["1"]
+    st1_h3 = st1["horizons"]["3"]
+    st1_h10 = st1["horizons"]["10"]
+    st1_m2ref = st1_h5["references"]["M2_v1"]
+    st1_b0ref = st1_h5["references"]["B0"]
+    st1_b3ref = st1_h5["references"]["B3"]
+    st1_raw = st1["raw_mean"]
+    st1_p90 = st1["raw_p90"]
+    st1_v1 = st1["v1_mean"]
+    st1_h4r = st1["h4_raw"]
+    st1_h4v = st1["h4_v1"]
+    st1_src = "route_a_stage1_f4_review_20261125/review.json"
+
+    st1b = metrics["stage1b_h2"]
+    st1b_h5 = st1b["horizons"]["5"]
+    st1b_h5_l = st1b_h5["learned"]
+    st1b_h5_u = st1b_h5["unit"]
+    st1b_h5_p = st1b_h5["paired"]
+    st1b_2l = st1b["primary_twostop_learned_mean"]
+    st1b_2u = st1b["primary_twostop_unit_mean"]
+    st1b_1l = st1b["primary_onestop_learned_mean"]
+    st1b_1u = st1b["primary_onestop_unit_mean"]
+    st1b_pl = st1b["primary_all_learned_mean"]
+    st1b_pu = st1b["primary_all_unit_mean"]
+    st1b_sl = st1b["secondary_learned_mean"]
+    st1b_su = st1b["secondary_unit_mean"]
+    st1b_h4l = st1b["h4_learned"]
+    st1b_h4u = st1b["h4_unit"]
+    st1b_src = "route_a_stage1b_h2_review_20261127/review.json"
+
+    st2 = metrics["stage2_pooled"]
+    st2_pa = st2["physics"]
+    st2_h1 = st2["horizons"]["1"]
+    st2_h3 = st2["horizons"]["3"]
+    st2_h5 = st2["horizons"]["5"]
+    st2_h10 = st2["horizons"]["10"]
+    st2_m2ref = st2_h5["references"]["M2_v1"]
+    st2_b0ref = st2_h5["references"]["B0"]
+    st2_b3ref = st2_h5["references"]["B3"]
+    st2_h10_b3 = st2_h10["references"]["B3"]
+    st2_low = st2["regimes"]["low_lr"]["h5"]
+    st2_high = st2["regimes"]["high_lr"]["h5"]
+    st2_raw = st2["raw_mean"]
+    st2_p90 = st2["raw_p90"]
+    st2_v1 = st2["v1_mean"]
+    st2_pava = st2["pava_mean"]
+    st2_pb_v1 = st2["paired_vs_v1"]
+    st2_pb_b0 = st2["paired_vs_b0"]
+    st2_h4r = st2["h4_raw"]
+    st2_h4v = st2["h4_v1"]
+    st2_src = "route_a_stage2_pooled_6fold_20261202/review.json"
+
+    macros: list[tuple[str, str, str]] = [
+        ("ApexLicenseName", str(metrics["license"]), "configs/release_manifest_v1.yaml"),
+        ("ApexGZeroConfiguredEvents", f"{g0['configured_events']}", "G0 acceptance.json"),
+        ("ApexGZeroEligibleEvents", f"{g0['eligible_events']}", "G0 acceptance.json"),
+        ("ApexGZeroEligibleCircuits", f"{g0['eligible_circuits']}", "G0 acceptance.json"),
+        ("ApexGZeroStints", f"{g0['stints']:,}", "G0 acceptance.json"),
+        ("ApexGZeroUsableLaps", f"{g0['usable_laps']:,}", "G0 acceptance.json"),
+        ("ApexGZeroTotalRows", f"{g0['lap_rows']:,}", "G0 acceptance.json"),
+        ("ApexSOneProfileObs", f"{s1['profile_n_obs']:,}", "derived_numbers.json"),
+        ("ApexSOneProfileParams", f"{s1['profile_n_params']}", "derived_numbers.json"),
+        ("ApexSOneMOneResRatio", _fmt_num(s1["m1_seed0_res_ratio"], 2), "derived_numbers.json"),
+        ("ApexSOneMTwoResRatio", _fmt_num(s1["m2_seed0_res_ratio"], 3), "derived_numbers.json"),
+        ("ApexSOneMOneRhoCThreePct", _fmt_num(s1["m1_seed0_rho_c3_abs_pct"], 1), "derived_numbers.json"),
+        ("ApexSOneMTwoRhoCThreePct", _fmt_num(s1["m2_seed0_rho_c3_abs_pct"], 2), "derived_numbers.json"),
+        ("ApexGOneBZeroMidHFiveRMSE", _fmt_num(g1_scores["B0"]["5"]["rmse"], 3), "G1 review.json"),
+        ("ApexGOneBOneMidHFiveRMSE", _fmt_num(g1_scores["B1"]["5"]["rmse"], 3), "G1 review.json"),
+        ("ApexGOneBTwoMidHFiveRMSE", _fmt_num(g1_scores["B2"]["5"]["rmse"], 3), "G1 review.json"),
+        ("ApexGOneBThreeMidHFiveRMSE", _fmt_num(g1_scores["B3"]["5"]["rmse"], 3), "G1 review.json"),
+        ("ApexGOneBZeroVsBThreePct", f"+{_fmt_num(b0_vs_b3['estimate_pct'], 2)}\\%", "G1 review.json"),
+        (
+            "ApexGOneBZeroVsBThreeCI",
+            f"[{_fmt_num(b0_vs_b3['ci_low_pct'], 2)}\\%, +{_fmt_num(b0_vs_b3['ci_high_pct'], 2)}\\%]",
+            "G1 review.json",
+        ),
+        ("ApexGOnePairedRaces", f"{b0_vs_b3['n_races']}", "G1 review.json"),
+        ("ApexGOnePairedStints", f"{b0_vs_b3['n_stints']:,}", "G1 review.json"),
+        ("ApexRouteAWallTimeS", _fmt_num(ra["wall_time_s"], 2), "route_a_eval.json"),
+        ("ApexRouteAPrimaryN", f"{ra['primary_events']}", "route_a_eval.json"),
+        ("ApexRouteABZeroPairedN", f"{ra['primary_b0_paired_events']}", "route_a_eval.json"),
+        ("ApexRouteASecondaryN", f"{ra['secondary_events']}", "route_a_eval.json"),
+        (
+            "ApexRouteAVOneHardPct",
+            _fmt_pct(arms["global_m2_v1_db_0.3_mean"]["hard_usage_rate"]),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexRouteAEmpPavaHardPct",
+            _fmt_pct(arms["global_m2_emp_pava_mean"]["hard_usage_rate"]),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexRouteAEmpPavaPNinetyHardPct",
+            _fmt_pct(arms["global_m2_emp_pava_p90"]["hard_usage_rate"]),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexRouteABZeroHardPct",
+            _fmt_pct(arms["global_b0_emp_pava_mean"]["hard_usage_rate"]),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexRouteAMTwoGapMean",
+            _fmt_num(arms["global_m2_emp_pava_mean"]["gap_mean_laps"], 2),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexRouteAMTwoGapMedian",
+            _fmt_num(arms["global_m2_emp_pava_mean"]["gap_median_laps"], 2),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexRouteAMTwoStopMatchPct",
+            _fmt_pct(arms["global_m2_emp_pava_mean"]["modal_stop_agreement_rate"]),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexRouteABZeroGapMean",
+            _fmt_num(arms["global_b0_emp_pava_mean"]["gap_mean_laps"], 2),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexRouteANaiveGapMean",
+            _fmt_num(arms["global_naive_midpoint"]["gap_mean_laps"], 2),
+            "route_a_eval.json",
+        ),
+        ("ApexRouteABootMeanDiff", _fmt_num(pb_mean["gap_diff_mean_laps"], 2), "route_a_eval.json"),
+        (
+            "ApexRouteABootMeanCI",
+            f"[{_fmt_num(pb_mean['ci95_low'], 2)}, +{_fmt_num(pb_mean['ci95_high'], 2)}]",
+            "route_a_eval.json",
+        ),
+        ("ApexRouteABootPNinetyDiff", _fmt_num(pb_p90["gap_diff_mean_laps"], 2), "route_a_eval.json"),
+        (
+            "ApexRouteABootPNinetyCI",
+            f"[{_fmt_num(pb_p90['ci95_low'], 2)}, {_fmt_num(pb_p90['ci95_high'], 2)}]",
+            "route_a_eval.json",
+        ),
+        (
+            "ApexHTwoMTwoMatchedN",
+            f"{h2['global_m2_emp_pava_mean']['n_events']}",
+            "route_a_eval.json",
+        ),
+        (
+            "ApexHTwoMTwoBaseGapMean",
+            _fmt_num(h2["global_m2_emp_pava_mean"]["gap_mean_laps"], 2),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexHTwoMTwoSevGapMean",
+            _fmt_num(h2["global_m2_h2_sev_emp_pava_mean"]["gap_mean_laps"], 2),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexHTwoBZeroBaseGapMean",
+            _fmt_num(h2["global_b0_emp_pava_mean"]["gap_mean_laps"], 2),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexHTwoBZeroSevGapMean",
+            _fmt_num(h2["global_b0_h2_sev_emp_pava_mean"]["gap_mean_laps"], 2),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexHFourEnsMeanTau",
+            _fmt_num(h4["global_boot_m2_ens5_mean"]["mean_tau"], 4),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexHFourEnsMinTau",
+            _fmt_num(h4["global_boot_m2_ens5_mean"]["min_tau"], 4),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexHFourSingleTau",
+            _fmt_num(h4["global_boot_m2_single1_point"]["mean_tau"], 4),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexHFourSingleMinTau",
+            _fmt_num(h4["global_boot_m2_single1_point"]["min_tau"], 4),
+            "route_a_eval.json",
+        ),
+        (
+            "ApexHFourPitShiftMTwoTau",
+            _fmt_num(h4["global_pit_shift_m2_ens_mean"]["mean_tau"], 4),
+            "route_a_eval.json",
+        ),
+        ("ApexStageOneCircuitsN", f"{st1['n_paired_circuits']}", st1_src),
+        ("ApexStageOneSevR", _fmt_num(st1["sev_slope_r"], 3), st1_src),
+        ("ApexStageOnePairedRaces", f"{st1_m2ref['n_races']}", st1_src),
+        ("ApexStageOnePairedStints", f"{st1_m2ref['n_stints']}", st1_src),
+        ("ApexStageOneHFiveN", f"{st1_h5['n_forecasts']:,}", st1_src),
+        ("ApexStageOneHOneRMSE", _fmt_num(st1_h1["M2_route_a"]["rmse"], 3), st1_src),
+        (
+            "ApexStageOneHOneVsMTwoVOnePct",
+            _fmt_signed_pct(st1_h1["references"]["M2_v1"]["rel_rmse_reduction"], 2),
+            st1_src,
+        ),
+        ("ApexStageOneHThreeRMSE", _fmt_num(st1_h3["M2_route_a"]["rmse"], 3), st1_src),
+        (
+            "ApexStageOneHThreeVsMTwoVOnePct",
+            _fmt_signed_pct(st1_h3["references"]["M2_v1"]["rel_rmse_reduction"], 2),
+            st1_src,
+        ),
+        ("ApexStageOneHFiveRMSE", _fmt_num(st1_h5["M2_route_a"]["rmse"], 3), st1_src),
+        ("ApexStageOneHFiveCRPS", _fmt_num(st1_h5["M2_route_a"]["crps"], 3), st1_src),
+        ("ApexStageOneHFiveCovNinetyPct", _fmt_pct(st1_h5["M2_route_a"]["coverage_90"], 2), st1_src),
+        ("ApexStageOneMTwoVOneHFiveRMSE", _fmt_num(st1_m2ref["rmse"], 3), st1_src),
+        ("ApexStageOneBZeroHFiveRMSE", _fmt_num(st1_b0ref["rmse"], 3), st1_src),
+        ("ApexStageOneBThreeHFiveRMSE", _fmt_num(st1_b3ref["rmse"], 3), st1_src),
+        ("ApexStageOneVsMTwoVOnePct", _fmt_signed_pct(st1_m2ref["rel_rmse_reduction"], 2), st1_src),
+        (
+            "ApexStageOneVsMTwoVOneCI",
+            f"[{_fmt_signed_pct(st1_m2ref['ci95_low'], 2)}, {_fmt_signed_pct(st1_m2ref['ci95_high'], 2)}]",
+            st1_src,
+        ),
+        ("ApexStageOneVsBZeroPct", _fmt_signed_pct(st1_b0ref["rel_rmse_reduction"], 2), st1_src),
+        (
+            "ApexStageOneVsBZeroCI",
+            f"[{_fmt_signed_pct(st1_b0ref['ci95_low'], 2)}, {_fmt_signed_pct(st1_b0ref['ci95_high'], 2)}]",
+            st1_src,
+        ),
+        ("ApexStageOneVsBThreePct", _fmt_signed_pct(st1_b3ref["rel_rmse_reduction"], 2), st1_src),
+        (
+            "ApexStageOneVsBThreeCI",
+            f"[{_fmt_signed_pct(st1_b3ref['ci95_low'], 2)}, {_fmt_signed_pct(st1_b3ref['ci95_high'], 2)}]",
+            st1_src,
+        ),
+        ("ApexStageOneHTenRMSE", _fmt_num(st1_h10["M2_route_a"]["rmse"], 3), st1_src),
+        (
+            "ApexStageOneHTenVsMTwoVOnePct",
+            _fmt_signed_pct(st1_h10["references"]["M2_v1"]["rel_rmse_reduction"], 2),
+            st1_src,
+        ),
+        ("ApexStageOneRawHardPct", _fmt_pct(st1_raw["hard_usage_rate"], 1), st1_src),
+        ("ApexStageOneRawGapMedian", _fmt_num(st1_raw["gap_median_laps"], 2), st1_src),
+        ("ApexStageOneRawGapMean", _fmt_num(st1_raw["gap_mean_laps"], 2), st1_src),
+        ("ApexStageOneRawPNinetyGapMean", _fmt_num(st1_p90["gap_mean_laps"], 2), st1_src),
+        ("ApexStageOneRawStopMatchPct", _fmt_pct(st1_raw["modal_stop_agreement_rate"], 1), st1_src),
+        ("ApexStageOneVOneHardPct", _fmt_pct(st1_v1["hard_usage_rate"], 1), st1_src),
+        ("ApexStageOneVOneGapMedian", _fmt_num(st1_v1["gap_median_laps"], 2), st1_src),
+        ("ApexStageOneVOneGapMean", _fmt_num(st1_v1["gap_mean_laps"], 2), st1_src),
+        (
+            "ApexStageOneHFourBootMeanTau",
+            _fmt_num(st1_h4r["global_boot_m2_ens5_mean"]["mean_tau"], 4),
+            st1_src,
+        ),
+        (
+            "ApexStageOneHFourBootMinTau",
+            _fmt_num(st1_h4r["global_boot_m2_ens5_mean"]["min_tau"], 4),
+            st1_src,
+        ),
+        (
+            "ApexStageOneHFourPitMeanTau",
+            _fmt_num(st1_h4r["global_pit_shift_m2_ens_mean"]["mean_tau"], 4),
+            st1_src,
+        ),
+        (
+            "ApexStageOneVOneHFourBootMeanTau",
+            _fmt_num(st1_h4v["global_boot_m2_ens5_mean"]["mean_tau"], 4),
+            st1_src,
+        ),
+        (
+            "ApexStageOneVOneHFourPitMeanTau",
+            _fmt_num(st1_h4v["global_pit_shift_m2_ens_mean"]["mean_tau"], 4),
+            st1_src,
+        ),
+        ("ApexStageOneBCircuitsN", f"{st1b['n_paired_circuits']}", st1b_src),
+        ("ApexStageOneBKnownEventsN", f"{st1b['n_events_total']}", st1b_src),
+        ("ApexStageOneBSevR", _fmt_num(st1b["sev_slope_r"], 3), st1b_src),
+        ("ApexStageOneBHFiveN", f"{st1b_h5['n_forecasts']:,}", st1b_src),
+        ("ApexStageOneBHFiveStints", f"{st1b_h5_p['n_stints']:,}", st1b_src),
+        ("ApexStageOneBHFiveLearnedRMSE", _fmt_num(st1b_h5_l["rmse"], 3), st1b_src),
+        ("ApexStageOneBHFiveUnitRMSE", _fmt_num(st1b_h5_u["rmse"], 3), st1b_src),
+        ("ApexStageOneBHFiveLearnedCRPS", _fmt_num(st1b_h5_l["crps"], 3), st1b_src),
+        ("ApexStageOneBHFiveUnitCRPS", _fmt_num(st1b_h5_u["crps"], 3), st1b_src),
+        ("ApexStageOneBHFiveRedPct", _fmt_signed_pct(st1b_h5_p["rel_rmse_reduction"], 2), st1b_src),
+        (
+            "ApexStageOneBHFiveCI",
+            f"[{_fmt_signed_pct(st1b_h5_p['ci95_low'], 2)}, {_fmt_signed_pct(st1b_h5_p['ci95_high'], 2)}]",
+            st1b_src,
+        ),
+        ("ApexStageOneBTwoStopN", f"{st1b['n_primary_twostop']}", st1b_src),
+        (
+            "ApexStageOneBTwoStopLearnedMatchPct",
+            _fmt_pct(st1b_2l["modal_stop_agreement_rate"], 1),
+            st1b_src,
+        ),
+        (
+            "ApexStageOneBTwoStopUnitMatchPct",
+            _fmt_pct(st1b_2u["modal_stop_agreement_rate"], 1),
+            st1b_src,
+        ),
+        ("ApexStageOneBTwoStopLearnedGapMean", _fmt_num(st1b_2l["gap_mean_laps"], 2), st1b_src),
+        ("ApexStageOneBTwoStopUnitGapMean", _fmt_num(st1b_2u["gap_mean_laps"], 2), st1b_src),
+        ("ApexStageOneBTwoStopLearnedGapMed", _fmt_num(st1b_2l["gap_median_laps"], 2), st1b_src),
+        ("ApexStageOneBTwoStopUnitGapMed", _fmt_num(st1b_2u["gap_median_laps"], 2), st1b_src),
+        (
+            "ApexStageOneBOneStopLearnedMatchPct",
+            _fmt_pct(st1b_1l["modal_stop_agreement_rate"], 1),
+            st1b_src,
+        ),
+        (
+            "ApexStageOneBOneStopUnitMatchPct",
+            _fmt_pct(st1b_1u["modal_stop_agreement_rate"], 1),
+            st1b_src,
+        ),
+        ("ApexStageOneBPrimaryN", f"{st1b['n_primary_events']}", st1b_src),
+        (
+            "ApexStageOneBPrimaryLearnedMatchPct",
+            _fmt_pct(st1b_pl["modal_stop_agreement_rate"], 1),
+            st1b_src,
+        ),
+        (
+            "ApexStageOneBPrimaryUnitMatchPct",
+            _fmt_pct(st1b_pu["modal_stop_agreement_rate"], 1),
+            st1b_src,
+        ),
+        ("ApexStageOneBPrimaryLearnedGapMean", _fmt_num(st1b_pl["gap_mean_laps"], 2), st1b_src),
+        ("ApexStageOneBPrimaryUnitGapMean", _fmt_num(st1b_pu["gap_mean_laps"], 2), st1b_src),
+        ("ApexStageOneBPrimaryLearnedGapMed", _fmt_num(st1b_pl["gap_median_laps"], 2), st1b_src),
+        ("ApexStageOneBPrimaryUnitGapMed", _fmt_num(st1b_pu["gap_median_laps"], 2), st1b_src),
+        ("ApexStageOneBPrimaryLearnedHardPct", _fmt_pct(st1b_pl["hard_usage_rate"], 1), st1b_src),
+        ("ApexStageOneBPrimaryUnitHardPct", _fmt_pct(st1b_pu["hard_usage_rate"], 1), st1b_src),
+        ("ApexStageOneBSecondaryLearnedGapMean", _fmt_num(st1b_sl["gap_mean_laps"], 2), st1b_src),
+        ("ApexStageOneBSecondaryUnitGapMean", _fmt_num(st1b_su["gap_mean_laps"], 2), st1b_src),
+        (
+            "ApexStageOneBHFourLearnedBootTau",
+            _fmt_num(st1b_h4l["global_boot_m2_ens5_mean"]["mean_tau"], 4),
+            st1b_src,
+        ),
+        (
+            "ApexStageOneBHFourLearnedBootMinTau",
+            _fmt_num(st1b_h4l["global_boot_m2_ens5_mean"]["min_tau"], 4),
+            st1b_src,
+        ),
+        (
+            "ApexStageOneBHFourUnitBootTau",
+            _fmt_num(st1b_h4u["global_boot_m2_ens5_mean"]["mean_tau"], 4),
+            st1b_src,
+        ),
+        (
+            "ApexStageOneBHFourPitTau",
+            _fmt_num(st1b_h4l["global_pit_shift_m2_ens_mean"]["mean_tau"], 4),
+            st1b_src,
+        ),
+        ("ApexStageTwoFoldsN", f"{st2_pa['n_folds']}", st2_src),
+        ("ApexStageTwoTotalEventsN", f"{st2['n_events_total']}", st2_src),
+        ("ApexStageTwoPrimaryN", f"{st2['n_primary_events']}", st2_src),
+        ("ApexStageTwoSecondaryN", f"{st2['n_secondary_events']}", st2_src),
+        ("ApexStageTwoGroupAPassFolds", f"{st2_pa['folds_all_6_passed']}", st2_src),
+        ("ApexStageTwoCollapsedMembers", f"{st2_pa['collapsed_members_total']}", st2_src),
+        ("ApexStageTwoTotalMembers", f"{st2_pa['members_total']}", st2_src),
+        ("ApexStageTwoSevRMin", _fmt_num(st2_pa["severity_slope_pearson_r_min"], 3), st2_src),
+        ("ApexStageTwoSevRMean", _fmt_num(st2_pa["severity_slope_pearson_r_mean"], 3), st2_src),
+        ("ApexStageTwoSevRMax", _fmt_num(st2_pa["severity_slope_pearson_r_max"], 3), st2_src),
+        ("ApexStageTwoHOneN", f"{st2_h1['n_forecasts']:,}", st2_src),
+        ("ApexStageTwoHOneRMSE", _fmt_num(st2_h1["M2_route_a"]["rmse"], 3), st2_src),
+        (
+            "ApexStageTwoHOneVsMTwoVOnePct",
+            _fmt_signed_pct(st2_h1["references"]["M2_v1"]["rel_rmse_reduction"], 2),
+            st2_src,
+        ),
+        (
+            "ApexStageTwoHOneVsBZeroPct",
+            _fmt_signed_pct(st2_h1["references"]["B0"]["rel_rmse_reduction"], 2),
+            st2_src,
+        ),
+        ("ApexStageTwoHThreeN", f"{st2_h3['n_forecasts']:,}", st2_src),
+        ("ApexStageTwoHThreeRMSE", _fmt_num(st2_h3["M2_route_a"]["rmse"], 3), st2_src),
+        (
+            "ApexStageTwoHThreeVsMTwoVOnePct",
+            _fmt_signed_pct(st2_h3["references"]["M2_v1"]["rel_rmse_reduction"], 2),
+            st2_src,
+        ),
+        ("ApexStageTwoHFiveN", f"{st2_h5['n_forecasts']:,}", st2_src),
+        ("ApexStageTwoHFiveStints", f"{st2_m2ref['n_stints']:,}", st2_src),
+        ("ApexStageTwoHFiveRMSE", _fmt_num(st2_h5["M2_route_a"]["rmse"], 3), st2_src),
+        ("ApexStageTwoHFiveCRPS", _fmt_num(st2_h5["M2_route_a"]["crps"], 3), st2_src),
+        ("ApexStageTwoHFiveCovNinetyPct", _fmt_pct(st2_h5["M2_route_a"]["coverage_90"], 2), st2_src),
+        ("ApexStageTwoMTwoVOneHFiveRMSE", _fmt_num(st2_m2ref["rmse"], 3), st2_src),
+        ("ApexStageTwoBZeroHFiveRMSE", _fmt_num(st2_b0ref["rmse"], 3), st2_src),
+        ("ApexStageTwoBThreeHFiveRMSE", _fmt_num(st2_b3ref["rmse"], 3), st2_src),
+        ("ApexStageTwoVsMTwoVOnePct", _fmt_signed_pct(st2_m2ref["rel_rmse_reduction"], 2), st2_src),
+        (
+            "ApexStageTwoVsMTwoVOneCI",
+            f"[{_fmt_signed_pct(st2_m2ref['ci95_low'], 2)}, {_fmt_signed_pct(st2_m2ref['ci95_high'], 2)}]",
+            st2_src,
+        ),
+        ("ApexStageTwoVsBZeroPct", _fmt_signed_pct(st2_b0ref["rel_rmse_reduction"], 2), st2_src),
+        (
+            "ApexStageTwoVsBZeroCI",
+            f"[{_fmt_signed_pct(st2_b0ref['ci95_low'], 2)}, {_fmt_signed_pct(st2_b0ref['ci95_high'], 2)}]",
+            st2_src,
+        ),
+        ("ApexStageTwoVsBThreePct", _fmt_signed_pct(st2_b3ref["rel_rmse_reduction"], 2), st2_src),
+        (
+            "ApexStageTwoVsBThreeCI",
+            f"[{_fmt_signed_pct(st2_b3ref['ci95_low'], 2)}, {_fmt_signed_pct(st2_b3ref['ci95_high'], 2)}]",
+            st2_src,
+        ),
+        ("ApexStageTwoHTenN", f"{st2_h10['n_forecasts']:,}", st2_src),
+        ("ApexStageTwoHTenRMSE", _fmt_num(st2_h10["M2_route_a"]["rmse"], 3), st2_src),
+        (
+            "ApexStageTwoHTenVsMTwoVOnePct",
+            _fmt_signed_pct(st2_h10["references"]["M2_v1"]["rel_rmse_reduction"], 2),
+            st2_src,
+        ),
+        (
+            "ApexStageTwoHTenVsBZeroPct",
+            _fmt_signed_pct(st2_h10["references"]["B0"]["rel_rmse_reduction"], 2),
+            st2_src,
+        ),
+        ("ApexStageTwoHTenVsBThreePct", _fmt_signed_pct(st2_h10_b3["rel_rmse_reduction"], 2), st2_src),
+        (
+            "ApexStageTwoHTenVsBThreeCI",
+            f"[{_fmt_signed_pct(st2_h10_b3['ci95_low'], 2)}, {_fmt_signed_pct(st2_h10_b3['ci95_high'], 2)}]",
+            st2_src,
+        ),
+        ("ApexStageTwoLowLRN", f"{st2_low['n_forecasts']:,}", st2_src),
+        ("ApexStageTwoLowLRRMSE", _fmt_num(st2_low["M2_route_a"]["rmse"], 3), st2_src),
+        (
+            "ApexStageTwoLowLRVsMTwoVOnePct",
+            _fmt_signed_pct(st2_low["references"]["M2_v1"]["rel_rmse_reduction"], 2),
+            st2_src,
+        ),
+        (
+            "ApexStageTwoLowLRVsBZeroPct",
+            _fmt_signed_pct(st2_low["references"]["B0"]["rel_rmse_reduction"], 2),
+            st2_src,
+        ),
+        ("ApexStageTwoHighLRN", f"{st2_high['n_forecasts']:,}", st2_src),
+        ("ApexStageTwoHighLRRMSE", _fmt_num(st2_high["M2_route_a"]["rmse"], 3), st2_src),
+        (
+            "ApexStageTwoHighLRVsMTwoVOnePct",
+            _fmt_signed_pct(st2_high["references"]["M2_v1"]["rel_rmse_reduction"], 2),
+            st2_src,
+        ),
+        (
+            "ApexStageTwoHighLRVsBZeroPct",
+            _fmt_signed_pct(st2_high["references"]["B0"]["rel_rmse_reduction"], 2),
+            st2_src,
+        ),
+        ("ApexStageTwoRawHardPct", _fmt_pct(st2_raw["hard_usage_rate"], 1), st2_src),
+        ("ApexStageTwoVOneHardPct", _fmt_pct(st2_v1["hard_usage_rate"], 1), st2_src),
+        ("ApexStageTwoPavaHardPct", _fmt_pct(st2_pava["hard_usage_rate"], 1), st2_src),
+        ("ApexStageTwoRawGapMedian", _fmt_num(st2_raw["gap_median_laps"], 2), st2_src),
+        ("ApexStageTwoRawGapMean", _fmt_num(st2_raw["gap_mean_laps"], 2), st2_src),
+        ("ApexStageTwoRawPNinetyGapMean", _fmt_num(st2_p90["gap_mean_laps"], 2), st2_src),
+        ("ApexStageTwoRawStopMatchPct", _fmt_pct(st2_raw["modal_stop_agreement_rate"], 1), st2_src),
+        ("ApexStageTwoVOneGapMedian", _fmt_num(st2_v1["gap_median_laps"], 2), st2_src),
+        ("ApexStageTwoVOneGapMean", _fmt_num(st2_v1["gap_mean_laps"], 2), st2_src),
+        ("ApexStageTwoVOneStopMatchPct", _fmt_pct(st2_v1["modal_stop_agreement_rate"], 1), st2_src),
+        ("ApexStageTwoRawVsMTwoVOneGapDiff", f"+{_fmt_num(st2_pb_v1['gap_diff_mean_laps'], 2)}", st2_src),
+        (
+            "ApexStageTwoRawVsBZeroGapDiff",
+            f"{st2_pb_b0['gap_diff_mean_laps']:+.2f}",
+            st2_src,
+        ),
+        (
+            "ApexStageTwoRawVsBZeroStopDiffPP",
+            f"{st2_pb_b0['stop_match_diff_mean'] * 100.0:+.1f}",
+            st2_src,
+        ),
+        (
+            "ApexStageTwoRawVsBZeroHardDiffPP",
+            f"{st2_pb_b0['hard_usage_diff_mean'] * 100.0:+.1f}",
+            st2_src,
+        ),
+        (
+            "ApexStageTwoHFourBootMeanTau",
+            _fmt_num(st2_h4r["global_boot_m2_ens5_mean"]["mean_tau"], 4),
+            st2_src,
+        ),
+        (
+            "ApexStageTwoHFourBootMinTau",
+            _fmt_num(st2_h4r["global_boot_m2_ens5_mean"]["min_tau"], 4),
+            st2_src,
+        ),
+        (
+            "ApexStageTwoHFourPitMeanTau",
+            _fmt_num(st2_h4r["global_pit_shift_m2_ens_mean"]["mean_tau"], 4),
+            st2_src,
+        ),
+        (
+            "ApexStageTwoHFourPitMinTau",
+            _fmt_num(st2_h4r["global_pit_shift_m2_ens_mean"]["min_tau"], 4),
+            st2_src,
+        ),
+        (
+            "ApexStageTwoVOneHFourBootMeanTau",
+            _fmt_num(st2_h4v["global_boot_m2_ens5_mean"]["mean_tau"], 4),
+            st2_src,
+        ),
+        (
+            "ApexStageTwoVOneHFourBootMinTau",
+            _fmt_num(st2_h4v["global_boot_m2_ens5_mean"]["min_tau"], 4),
+            st2_src,
+        ),
+        (
+            "ApexStageTwoVOneHFourPitMeanTau",
+            _fmt_num(st2_h4v["global_pit_shift_m2_ens_mean"]["mean_tau"], 4),
+            st2_src,
+        ),
+    ]
+
+    lines = [
+        "% Auto-generated by scripts/export_paper_artifacts.py. Do not edit by hand.",
+        "",
+    ]
+    for name, val, src in macros:
+        if not name.isalpha():
+            raise ValueError(f"LaTeX macro name must be alphabetic: {name}")
+        lines.append(f"\\newcommand{{\\{name}}}{{{val}}} % {src}")
+    return "\n".join(lines) + "\n"
+
+
+def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
+    """Render NeurIPS booktabs tables directly from verified metric dictionaries."""
+    scores = metrics["g1_mid"]["scores"]
+    ra = metrics["route_a"]
+    arms = ra["arms"]
+    h2 = ra["h2_2024"]
+
+    g1_rows: list[str] = []
+    for model in ("B0", "B1", "B2", "B3"):
+        for idx, horizon in enumerate((1, 3, 5, 10)):
+            r = scores[model][str(horizon)]
+            label = model if idx == 0 else ""
+            g1_rows.append(
+                f"    {label} & {horizon} & {r['rmse']:.3f} & {r['mae']:.3f} & "
+                f"{r['crps']:.3f} & {r['coverage_50']:.3f} & {r['coverage_90']:.3f} \\\\"
+            )
+        if model != "B3":
+            g1_rows.append("    \\midrule")
+
+    arm_specs = [
+        ("Global M2 (v1 uncalibrated, $\\Delta b = 0.3\\,\\mathrm{s}$)", arms["global_m2_v1_db_0.3_mean"]),
+        ("Global M2 (emp. offsets + PAVA, mean)", arms["global_m2_emp_pava_mean"]),
+        ("Global M2 (emp. offsets + PAVA, p90)", arms["global_m2_emp_pava_p90"]),
+        ("Global B0 (emp. offsets + PAVA, mean)", arms["global_b0_emp_pava_mean"]),
+        ("Global naive midpoint heuristic", arms["global_naive_midpoint"]),
+        ("2024 matched M2 (no severity, $N=17$)", h2["global_m2_emp_pava_mean"]),
+        ("2024 matched M2 (2023 severity, $N=17$)", h2["global_m2_h2_sev_emp_pava_mean"]),
+    ]
+    ra_rows: list[str] = []
+    for title, row in arm_specs:
+        hard_str = "--" if row["hard_usage_rate"] is None else f"{row['hard_usage_rate'] * 100.0:.1f}"
+        ra_rows.append(
+            f"    {title} & {row['n_events']} & {hard_str} & {row['gap_median_laps']:.2f} & "
+            f"{row['gap_mean_laps']:.2f} & {row['modal_stop_agreement_rate'] * 100.0:.1f} \\\\"
+        )
+
+    parts = [
+        "% Auto-generated by scripts/export_paper_artifacts.py. Do not edit by hand.",
+        "",
+        "\\newcommand{\\ApexTableGOneMid}{%",
+        "\\begin{table}[t]",
+        "  \\centering",
+        (
+            "  \\caption{Real-data G1 baseline benchmark across 6 LOCO folds "
+            "($\\phi_{\\mathrm{mid}} = 0.06$, 40 dry events, 2023--2024). All metrics derive "
+            "verbatim from \\texttt{experiments/g1\\_real\\_20261103/review.json}.}"
+        ),
+        "  \\label{tab:g1_mid}",
+        "  \\small",
+        "  \\begin{tabular}{lrrrrrr}",
+        "    \\toprule",
+        "    Model & $h$ & RMSE (s) & MAE (s) & CRPS (s) & Cov-50 & Cov-90 \\\\",
+        "    \\midrule",
+        *g1_rows,
+        "    \\bottomrule",
+        "  \\end{tabular}",
+        "\\end{table}%",
+        "}",
+        "",
+        "\\newcommand{\\ApexTableRouteAStrategy}{%",
+        "\\begin{table}[t]",
+        "  \\centering",
+        (
+            "  \\caption{Zero-training global strategy evaluation (256 rollouts, seed 0) on clean primary "
+            "dry development races and causal 2023$\\rightarrow$2024 matched known-circuit transfer "
+            "(\\texttt{route\\_a\\_eval.json}).}"
+        ),
+        "  \\label{tab:route_a_strategy}",
+        "  \\small",
+        "  \\setlength{\\tabcolsep}{4.5pt}",
+        "  \\begin{tabular}{lrrrrr}",
+        "    \\toprule",
+        "    Arm & $N$ & HARD (\\%) & Med. gap & Mean gap & Stop match (\\%) \\\\",
+        "    \\midrule",
+        *ra_rows,
+        "    \\bottomrule",
+        "  \\end{tabular}",
+        "\\end{table}%",
+        "}",
+        "",
+    ]
+
+    st1 = metrics["stage1_f4"]
+    st1_rows: list[str] = []
+    for h_str in ("1", "3", "5", "10"):
+        row = st1["horizons"][h_str]
+        m = row["M2_route_a"]
+        rm2 = row["references"]["M2_v1"]
+        rb0 = row["references"]["B0"]
+        st1_rows.append(
+            f"    {h_str} & {row['n_forecasts']:,} & {m['rmse']:.3f} & {m['crps']:.3f} & "
+            f"{rm2['rmse']:.3f} & {_fmt_signed_pct(rm2['rel_rmse_reduction'], 2)} "
+            f"[{_fmt_signed_pct(rm2['ci95_low'], 2)}, {_fmt_signed_pct(rm2['ci95_high'], 2)}] & "
+            f"{rb0['rmse']:.3f} & {_fmt_signed_pct(rb0['rel_rmse_reduction'], 2)} \\\\"
+        )
+    parts.extend(
+        [
+            "\\newcommand{\\ApexTableStageOnePilot}{%",
+            "\\begin{table}[t]",
+            "  \\centering",
+            (
+                "  \\caption{Branch 2 Stage 1 pilot (\\texttt{apexpinn.m2\\_route\\_a/v1} on outer fold "
+                "\\texttt{F4}, $\\phi_{\\mathrm{mid}}=0.06$, 7 races, 262 stints) vs.\\ frozen "
+                "\\texttt{M2\\_v1} and \\texttt{B0} (2,000 paired race-then-stint draws).}"
+            ),
+            "  \\label{tab:stage1_f4}",
+            "  \\small",
+            "  \\setlength{\\tabcolsep}{4.0pt}",
+            "  \\begin{tabular}{rrrrrlrr}",
+            "    \\toprule",
+            "    $h$ & $n$ & Route A & CRPS & M2\\_v1 & vs.\\ M2\\_v1 Red.\\ (95\\% CI) & B0 & vs.\\ B0 \\\\",
+            "    \\midrule",
+            *st1_rows,
+            "    \\bottomrule",
+            "  \\end{tabular}",
+            "\\end{table}%",
+            "}",
+            "",
+        ]
+    )
+
+    st1b = metrics["stage1b_h2"]
+    st1b_rows: list[str] = []
+    for h_str in ("1", "3", "5", "10"):
+        row = st1b["horizons"][h_str]
+        lrn = row["learned"]
+        unt = row["unit"]
+        pr = row["paired"]
+        st1b_rows.append(
+            f"    {h_str} & {row['n_forecasts']:,} & {lrn['rmse']:.3f} & {unt['rmse']:.3f} & "
+            f"{lrn['crps']:.3f} & {unt['crps']:.3f} & "
+            f"{_fmt_signed_pct(pr['rel_rmse_reduction'], 2)} "
+            f"[{_fmt_signed_pct(pr['ci95_low'], 2)}, {_fmt_signed_pct(pr['ci95_high'], 2)}] \\\\"
+        )
+    parts.extend(
+        [
+            "\\newcommand{\\ApexTableStageOneBTransfer}{%",
+            "\\begin{table}[t]",
+            "  \\centering",
+            (
+                "  \\caption{Branch 2 Stage 1B causal temporal transfer (trained purely on 2023, "
+                "evaluated on 17 matched 2024 known circuits at $\\phi_{\\mathrm{mid}}=0.06$): "
+                "learned 2023 circuit severity vs.\\ forced unit $s=1.0$ "
+                "(\\texttt{route\\_a\\_stage1b\\_h2\\_review\\_20261127/review.json}).}"
+            ),
+            "  \\label{tab:stage1b_h2}",
+            "  \\small",
+            "  \\setlength{\\tabcolsep}{4.0pt}",
+            "  \\begin{tabular}{rrrrrrl}",
+            "    \\toprule",
+            "    $h$ & $n$ & Learned & Unit $s=1$ & L-CRPS & U-CRPS & Paired Red.\\ (95\\% CI) \\\\",
+            "    \\midrule",
+            *st1b_rows,
+            "    \\bottomrule",
+            "  \\end{tabular}",
+            "\\end{table}%",
+            "}",
+            "",
+        ]
+    )
+
+    st2 = metrics["stage2_pooled"]
+    st2_rows: list[str] = []
+    for h_str in ("1", "3", "5", "10"):
+        row = st2["horizons"][h_str]
+        m = row["M2_route_a"]
+        rm2 = row["references"]["M2_v1"]
+        rb0 = row["references"]["B0"]
+        st2_rows.append(
+            f"    {h_str} & {row['n_forecasts']:,} & {m['rmse']:.3f} & {m['crps']:.3f} & "
+            f"{rm2['rmse']:.3f} & {_fmt_signed_pct(rm2['rel_rmse_reduction'], 2)} "
+            f"[{_fmt_signed_pct(rm2['ci95_low'], 2)}, {_fmt_signed_pct(rm2['ci95_high'], 2)}] & "
+            f"{rb0['rmse']:.3f} & {_fmt_signed_pct(rb0['rel_rmse_reduction'], 2)} \\\\"
+        )
+
+    fold_rows: list[str] = []
+    for row in st2["per_fold"]:
+        lr_str = (
+            "1e-4"
+            if abs(row["learning_rate"] - 1e-4) < 1e-9
+            else ("0.1" if abs(row["learning_rate"] - 0.1) < 1e-9 else f"{row['learning_rate']:.2e}")
+        )
+        m2r = row["h5_vs_m2_v1"]
+        b0r = row["h5_vs_b0"]
+        ga_str = f"{row['sub_gates_passed']}/{row['sub_gates_total']}"
+        coll_str = f"{row['collapsed_members_count']}/5"
+        fold_rows.append(
+            f"    {row['fold']} & {lr_str} & {ga_str} & {coll_str} & "
+            f"{row['severity_slope_pearson_r']:.3f} & {row['h5_rmse_route_a_s']:.3f} & "
+            f"{_fmt_signed_pct(m2r['rel_rmse_reduction'], 2)} & "
+            f"{_fmt_signed_pct(b0r['rel_rmse_reduction'], 2)} & "
+            f"{row['raw_hard_pct'] * 100.0:.0f}\\% & {row['raw_boot_tau_mean']:.3f} \\\\"
+        )
+
+    parts.extend(
+        [
+            "\\newcommand{\\ApexTableStageTwoPooledForecasts}{%",
+            "\\begin{table}[t]",
+            "  \\centering",
+            (
+                "  \\caption{Stage 2 pooled six-fold LOCO out-of-circuit forecast evaluation "
+                "(\\texttt{F1}--\\texttt{F6}, $\\phi_{\\mathrm{mid}}=0.06$, 40 dry events) vs.\\ frozen "
+                "\\texttt{M2\\_v1} and \\texttt{B0} (2,000 paired race-then-stint draws).}"
+            ),
+            "  \\label{tab:stage2_pooled_forecasts}",
+            "  \\small",
+            "  \\setlength{\\tabcolsep}{4.0pt}",
+            "  \\begin{tabular}{rrrrrlrr}",
+            "    \\toprule",
+            "    $h$ & $n$ & Route A & CRPS & M2\\_v1 & vs.\\ M2\\_v1 Red.\\ (95\\% CI) & B0 & vs.\\ B0 \\\\",
+            "    \\midrule",
+            *st2_rows,
+            "    \\bottomrule",
+            "  \\end{tabular}",
+            "\\end{table}%",
+            "}",
+            "",
+            "\\newcommand{\\ApexTableStageTwoFoldAudit}{%",
+            "\\begin{table}[t]",
+            "  \\centering",
+            (
+                "  \\caption{Per-fold Stage 2 LOCO gate audit across \\texttt{F1}--\\texttt{F6} "
+                "(\\texttt{route\\_a\\_stage2\\_pooled\\_6fold\\_20261202/review.json}). Folds selecting "
+                "high learning rate ($0.1$) pass $h=5$ parity and \\texttt{HARD} usage yet fail three "
+                "Group A identifiability checks.}"
+            ),
+            "  \\label{tab:stage2_folds}",
+            "  \\footnotesize",
+            "  \\setlength{\\tabcolsep}{3.5pt}",
+            "  \\begin{tabular}{llrrrrrrrr}",
+            "    \\toprule",
+            (
+                "    Fold & LR & Grp A & Coll. & Sev.\\ $r$ & $h=5$ (s) & vs.\\ M2\\_v1 & vs.\\ B0 & "
+                "HARD & H4 $\\tau$ \\\\"
+            ),
+            "    \\midrule",
+            *fold_rows,
+            "    \\bottomrule",
+            "  \\end{tabular}",
+            "\\end{table}%",
+            "}",
+            "",
+        ]
+    )
+    return "\n".join(parts)
+
+
+def export_paper_artifacts(repo_root: Path, out_dir: Path | None = None) -> dict[str, Any]:
+    """Export LaTeX metric macros, tables, and cryptographic input provenance."""
+    target_dir = out_dir if out_dir is not None else repo_root / "paper" / "generated"
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    metrics = collect_paper_metrics(repo_root)
+    macros_tex = render_metrics_macros_tex(metrics)
+    tables_tex = render_summary_tables_tex(metrics)
+
+    macros_path = target_dir / "metrics_macros.tex"
+    tables_path = target_dir / "tables.tex"
+    macros_path.write_text(macros_tex, encoding="utf-8")
+    tables_path.write_text(tables_tex, encoding="utf-8")
+
+    provenance = {
+        "schema": "apexpinn.paper_provenance/v1",
+        "sources": metrics["sources"],
+        "outputs": {
+            "metrics_macros_tex": {"path": macros_path.as_posix(), "sha256": digest(macros_path)},
+            "tables_tex": {"path": tables_path.as_posix(), "sha256": digest(tables_path)},
+        },
+        "metrics": metrics,
+    }
+    write_json(target_dir / "provenance.json", provenance)
+    return provenance
