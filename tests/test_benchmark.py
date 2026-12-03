@@ -138,3 +138,59 @@ def test_benchmark_rejects_fewer_than_20_warm_runs(x64) -> None:
             warm_runs=19,
             numpy_runs=1,
         )
+
+
+def test_render_benchmark_report_combines_cpu_and_gpu_payloads() -> None:
+    def _fake_payload(backend: str, device_str: str, warm_s: float, json_rel: str) -> dict:
+        row = {
+            "workload": {
+                "name": "canonical_route_a_global",
+                "n_strategies": 1368,
+                "n_rollouts": 256,
+                "race_length": 57,
+            },
+            "device": device_str,
+            "compile_s": 0.2,
+            "warm_median_s": warm_s,
+            "transfer_s": 0.005,
+            "end_to_end_jax_median_s": 0.03,
+            "numpy_reference_s": 9.0,
+            "speedup_warm_vs_numpy": 9.0 / warm_s,
+            "speedup_end_to_end_vs_numpy": 300.0,
+            "parity_max_abs_diff_s": 0.0,
+        }
+        return {
+            "schema": "apexpinn.sim_benchmark/v1",
+            "evidence": "Observed",
+            "generated_utc": "2026-12-03T00:00:00Z",
+            "versions": {
+                "python": "3.12.13",
+                "jax": "0.12.0.1",
+                "numpy": "2.5.4",
+                "scipy": "1.18.1",
+                "equinox": "0.13.8",
+                "diffrax": "0.7.2",
+                "jax_backend": backend,
+                "x64_enabled": True,
+                "device_string": device_str,
+            },
+            "bundle": {
+                "predictor_id": "r2_m2_v1_route_a_v1",
+                "model_hash": "hash",
+                "n_members": 30,
+                "sha256_manifest_sha256": "abc",
+            },
+            "rows": [row],
+            "artifact_paths": {"json": json_rel},
+        }
+
+    cpu = _fake_payload("cpu", "cpu:0 | float64", 0.02, "data/reviews/cpu/benchmark.json")
+    gpu = _fake_payload("gpu", "cuda:0 (RTX 5060) | float64", 0.002, "data/reviews/gpu/benchmark.json")
+    combined = render_benchmark_report(cpu, extra_payloads=[gpu])
+    assert "\u2014" not in combined
+    assert "cpu:0 | float64" in combined
+    assert "cuda:0 (RTX 5060) | float64" in combined
+    assert "data/reviews/cpu/benchmark.json" in combined
+    assert "data/reviews/gpu/benchmark.json" in combined
+    assert "local RTX 5060 via WSL2" not in combined
+    assert "Colab / datacenter L4 or T4" in combined

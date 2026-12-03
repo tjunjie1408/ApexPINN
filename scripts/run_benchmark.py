@@ -14,6 +14,7 @@ from apexpinn.models.r2_freeze import DEFAULT_R2_BUNDLE_DIR  # noqa: E402
 from apexpinn.sim.benchmark import (  # noqa: E402
     DEFAULT_BENCHMARK_OUT_DIR,
     DEFAULT_BENCHMARK_REPORT_PATH,
+    render_combined_benchmark_report_from_paths,
     run_t16_benchmark,
 )
 
@@ -28,7 +29,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--warm-runs", type=int, default=25)
     parser.add_argument("--numpy-runs", type=int, default=3)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--combine-json",
+        nargs="+",
+        type=Path,
+        default=None,
+        help="Combine saved benchmark.json records into --report without rerunning simulations.",
+    )
     args = parser.parse_args(argv)
+
+    if args.combine_json:
+        render_combined_benchmark_report_from_paths(
+            args.combine_json,
+            report_path=args.report,
+            repo_root=args.repo,
+        )
+        print(
+            json.dumps(
+                {
+                    "schema": "apexpinn.sim_benchmark/v1",
+                    "mode": "combine_json",
+                    "inputs": [p.as_posix() for p in args.combine_json],
+                    "report": args.report.as_posix(),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0
 
     payload = run_t16_benchmark(
         repo_root=args.repo,

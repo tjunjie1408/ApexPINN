@@ -89,6 +89,16 @@ def runtime_versions() -> dict[str, Any]:
     }
 
 
+def _check_safe_report_path(resolved_report: Path, resolved_repo: Path) -> None:
+    for base in (resolved_repo, Path.cwd().resolve()):
+        for name in PROTECTED_DIRS:
+            target = (base / name).resolve()
+            if resolved_report == target or resolved_report.is_relative_to(target):
+                raise ValueError(
+                    f"refusing to write benchmark report inside protected directory: {resolved_report}"
+                )
+
+
 def _check_safe_benchmark_paths(out_dir: Path, report_path: Path, repo_root: Path) -> None:
     resolved_repo = repo_root.resolve()
     resolved_out = out_dir.resolve()
@@ -100,12 +110,7 @@ def _check_safe_benchmark_paths(out_dir: Path, report_path: Path, repo_root: Pat
                 raise ValueError(
                     f"refusing to write benchmark output into protected directory: {resolved_out}"
                 )
-        for name in PROTECTED_DIRS:
-            target = (base / name).resolve()
-            if resolved_report == target or resolved_report.is_relative_to(target):
-                raise ValueError(
-                    f"refusing to write benchmark report inside protected directory: {resolved_report}"
-                )
+    _check_safe_report_path(resolved_report, resolved_repo)
 
 
 def benchmark_workload(
@@ -332,21 +337,48 @@ def _build_default_bahrain_r2_tables(
     return tables, race
 
 
-def render_benchmark_report(payload: Mapping[str, Any]) -> str:
-    """Render deterministic Markdown report for T16 benchmark without Unicode em dashes."""
+def render_benchmark_report(
+    payload: Mapping[str, Any],
+    *,
+    extra_payloads: Sequence[Mapping[str, Any]] = (),
+) -> str:
+    """Render deterministic Markdown report for one or more T16 payloads without Unicode em dashes."""
+    all_payloads = [payload, *extra_payloads]
     versions = payload["versions"]
-    rows: Sequence[Mapping[str, Any]] = payload["rows"]
+    rows: list[Mapping[str, Any]] = [row for item in all_payloads for row in item["rows"]]
+    has_gpu = any(item.get("versions", {}).get("jax_backend") == "gpu" for item in all_payloads)
+
+    device_lines: list[str] = []
+    version_lines: list[str] = []
+    if len(all_payloads) == 1:
+        device_lines.append(f"- **Active Device**: `{versions['device_string']}`")
+        version_lines.append(
+            f"- **Versions**: Python `{versions['python']}`, JAX `{versions['jax']}`, "
+            f"NumPy `{versions['numpy']}`, SciPy `{versions['scipy']}`, "
+            f"Equinox `{versions['equinox']}`, Diffrax `{versions['diffrax']}`, "
+            f"`x64={versions['x64_enabled']}`"
+        )
+    else:
+        for idx, item in enumerate(all_payloads, start=1):
+            v = item["versions"]
+            tag = str(v.get("jax_backend", "unknown")).upper()
+            device_lines.append(f"- **Measured Device {idx} ({tag})**: `{v['device_string']}`")
+            version_lines.append(
+                f"- **Versions ({tag})**: Python `{v['python']}`, JAX `{v['jax']}`, "
+                f"NumPy `{v['numpy']}`, SciPy `{v['scipy']}`, Equinox `{v['equinox']}`, "
+                f"Diffrax `{v['diffrax']}`, `x64={v['x64_enabled']}`"
+            )
+
+    timestamps = ", ".join(f"`{item['generated_utc']}`" for item in all_payloads)
     lines = [
         "# Hardware Simulator Timing Benchmark (PLAN T16)",
         "",
         f"- **Schema**: `{payload['schema']}` (`evidence = {payload['evidence']}`)",
-        f"- **Generated UTC**: `{payload['generated_utc']}`",
+        f"- **Generated UTC**: {timestamps}",
         f"- **Frozen Predictor**: `{payload['bundle']['predictor_id']}` "
         f"(`n_members={payload['bundle']['n_members']}`, `model_hash={payload['bundle']['model_hash']}`)",
-        f"- **Active Device**: `{versions['device_string']}`",
-        f"- **Versions**: Python `{versions['python']}`, JAX `{versions['jax']}`, "
-        f"NumPy `{versions['numpy']}`, SciPy `{versions['scipy']}`, "
-        f"Equinox `{versions['equinox']}`, Diffrax `{versions['diffrax']}`, `x64={versions['x64_enabled']}`",
+        *device_lines,
+        *version_lines,
         "- **Scope & Fitting Policy**: Zero model fitting, zero training loops, zero 2025 holdout data. "
         "Every speedup is computed strictly against the same-workload `simulate_numpy` reference "
         "on identical CRN draws (`jax.block_until_ready` synced).",
@@ -374,14 +406,21 @@ def render_benchmark_report(payload: Mapping[str, Any]) -> str:
             "",
             "| Environment / Device | Status | Notes |",
             "| --- | --- | --- |",
+        ]
+    )
+    if not has_gpu:
+        lines.append(
             "| `gpu:0 (local RTX 5060 via WSL2)` | `NOT RUN` | "
-            "Windows JAX host measured CPU; WSL2 GPU timing deferred unless requested. |",
+            "Windows JAX host measured CPU; WSL2 GPU timing deferred unless requested. |"
+        )
+    lines.extend(
+        [
             "| `gpu:0 (Colab / datacenter L4 or T4)` | `NOT RUN` | "
             "Remote GPU runtime execution remains user-launched per policy. |",
             "",
             "## Artifact Provenance",
             "",
-            f"- JSON Record: `{payload['artifact_paths']['json']}`",
+            *[f"- JSON Record: `{item['artifact_paths']['json']}`" for item in all_payloads],
             f"- Bundle Manifest SHA-256: `{payload['bundle']['sha256_manifest_sha256']}`",
             "",
         ]
@@ -390,6 +429,36 @@ def render_benchmark_report(payload: Mapping[str, Any]) -> str:
     if "\u2014" in text:
         raise ValueError("Benchmark report contains forbidden Unicode em dash")
     return text
+
+
+def render_combined_benchmark_report_from_paths(
+    json_paths: Sequence[str | Path],
+    *,
+    report_path: str | Path = DEFAULT_BENCHMARK_REPORT_PATH,
+    repo_root: str | Path = ".",
+) -> str:
+    """Combine saved T16 benchmark JSON files into a single Markdown report without reruns."""
+    if not json_paths:
+        raise ValueError("json_paths must contain at least one benchmark JSON path")
+    resolved_repo = Path(repo_root).resolve()
+    resolved_report = Path(report_path)
+    if not resolved_report.is_absolute():
+        resolved_report = (resolved_repo / resolved_report).resolve()
+    _check_safe_report_path(resolved_report, resolved_repo)
+
+    payloads: list[dict[str, Any]] = []
+    for raw_path in json_paths:
+        path = Path(raw_path)
+        if not path.is_absolute():
+            path = (resolved_repo / path).resolve()
+        payloads.append(json.loads(path.read_text(encoding="utf-8")))
+
+    report_text = render_benchmark_report(payloads[0], extra_payloads=payloads[1:])
+    resolved_report.parent.mkdir(parents=True, exist_ok=True)
+    tmp = resolved_report.with_name(resolved_report.name + ".tmp")
+    tmp.write_text(report_text, encoding="utf-8")
+    tmp.replace(resolved_report)
+    return report_text
 
 
 def run_t16_benchmark(
