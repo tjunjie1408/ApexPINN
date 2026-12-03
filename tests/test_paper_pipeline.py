@@ -78,8 +78,41 @@ def test_export_paper_artifacts_deterministic_in_tmp(tmp_path: Path) -> None:
     assert "\\newcommand{\\ApexHoldoutEligibleDryN}{20}" in macros_text
     assert "\\newcommand{\\ApexHoldoutPrimaryHfiveRtwoUnitRMSE}{0.736}" in macros_text
     assert "\\newcommand{\\ApexHoldoutStratRtwoUnitStopMatchPct}{75.0\\%}" in macros_text
+    assert "\\newcommand{\\ApexRouteAAssumedPavaHardPct}{31.0\\%}" in macros_text
+    assert "\\newcommand{\\ApexRouteAEmpRawHardPct}{65.5\\%}" in macros_text
+    assert "\\newcommand{\\ApexHTwoBaseTwoStopPct}{28.6\\%}" in macros_text
+    assert "\\newcommand{\\ApexHTwoSevTwoStopPct}{42.9\\%}" in macros_text
+    assert "\\newcommand{\\ApexStageTwoExFFourN}{11,192}" in macros_text
+    assert "\\newcommand{\\ApexStageTwoExFFourVsMTwoVOnePct}{+0.51\\%}" in macros_text
+    assert "\\newcommand{\\ApexStageTwoExFFourVsBZeroPct}{+0.36\\%}" in macros_text
+    assert "\\newcommand{\\ApexHoldoutCandHFiveN}{18,469}" in macros_text
+    assert "\\newcommand{\\ApexHoldoutCsixEventsOriginHFiveN}{1,238}" in macros_text
+    assert "\\newcommand{\\ApexHoldoutNonCsixEventsHFiveN}{5,848}" in macros_text
+    assert "\\newcommand{\\ApexHoldoutEqualWeightHtwoVsUnitPct}{-1.19\\%}" in macros_text
+    assert "\\newcommand{\\ApexHoldoutStratObjDiffWinnerN}{14}" in macros_text
+    assert "\\newcommand{\\ApexHoldoutStratObjDiffStopsN}{2}" in macros_text
     assert "\\newcommand{\\ApexTableBenchmarkTSixteen}" in tables_text
     assert "\\newcommand{\\ApexTableHoldoutTwentyFive}" in tables_text
+
+
+def test_build_paper_figures_writes_factorial_figure_and_provenance(tmp_path: Path) -> None:
+    import importlib.util
+
+    script_path = REPO_ROOT / "scripts/make_paper_figures.py"
+    spec = importlib.util.spec_from_file_location("make_paper_figures_test", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    manifest = mod.build_paper_figures(REPO_ROOT, tmp_path)
+    assert manifest["design_reference"]["commit"] == "daa2833f03878454cb9b6ad3f9ecb68acad36ade"
+    assert "fig4_route_a_factorial" in manifest["figures"]
+    for ext in ("pdf", "png", "svg"):
+        fig_file = tmp_path / f"fig4_route_a_factorial.{ext}"
+        assert fig_file.is_file() and fig_file.stat().st_size > 0
+    svg_text = (tmp_path / "fig4_route_a_factorial.svg").read_text(encoding="utf-8")
+    assert "86.2%" in svg_text
+    assert "10.00" in svg_text
 
 
 def test_zero_unicode_em_dash_in_release_and_paper_sources() -> None:

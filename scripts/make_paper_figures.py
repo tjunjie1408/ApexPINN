@@ -30,7 +30,7 @@ def _configure_style() -> None:
     plt.rcParams.update(
         {
             "font.family": "sans-serif",
-            "font.sans-serif": ["Helvetica", "Arial", "DejaVu Sans"],
+            "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans", "sans-serif"],
             "font.size": 8.5,
             "axes.titlesize": 9.0,
             "axes.labelsize": 8.5,
@@ -42,6 +42,7 @@ def _configure_style() -> None:
             "axes.spines.right": False,
             "pdf.fonttype": 42,
             "ps.fonttype": 42,
+            "svg.fonttype": "none",
         }
     )
 
@@ -102,7 +103,7 @@ def plot_fig1_s1_and_g1(metrics: dict, out_dir: Path) -> dict[str, str]:
     ax2.set_ylim(0.68, 9.5)
     ax2.set_xticks(horizons)
     ax2.set_xlabel("Forecast horizon h (laps)")
-    ax2.set_ylabel("Pooled LOCO RMSE (s, log)")
+    ax2.set_ylabel("Pooled 6-fold RMSE (s, log)")
     ax2.set_title(r"(b) Real G1 baselines ($\phi_{\mathrm{mid}}$, 40 events)")
     ax2.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
     ax2.legend(frameon=False, loc="upper left", ncol=2)
@@ -309,6 +310,130 @@ def plot_fig3_stage2_loco_pooled(metrics: dict, out_dir: Path) -> dict[str, str]
     return _save_dual(fig, out_dir, "fig3_stage2_loco_pooled")
 
 
+def plot_fig4_route_a_factorial(metrics: dict, out_dir: Path) -> dict[str, str]:
+    """Plot same-cohort Route A 2x2 factorial (offset x PAVA) HARD rate vs first-stop gap."""
+    _configure_style()
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(5.6, 2.75))
+
+    arms = metrics["route_a"]["arms"]
+    n_primary = int(metrics["route_a"]["primary_events"])
+    raw_keys = ("global_m2_v1_db_0.3_mean", "global_m2_emp_unproj_mean")
+    pava_keys = ("global_m2_pava_db_0.30_mean", "global_m2_emp_pava_mean")
+    x_labels = ["Assumed offset\n($\\Delta b = 0.3$ s)", "Empirical\noffsets"]
+
+    x = np.arange(len(x_labels))
+    width = 0.34
+
+    raw_hard = [float(arms[k]["hard_usage_rate"]) * 100.0 for k in raw_keys]
+    pava_hard = [float(arms[k]["hard_usage_rate"]) * 100.0 for k in pava_keys]
+    raw_gap = [float(arms[k]["gap_mean_laps"]) for k in raw_keys]
+    pava_gap = [float(arms[k]["gap_mean_laps"]) for k in pava_keys]
+    raw_med = [float(arms[k]["gap_median_laps"]) for k in raw_keys]
+    pava_med = [float(arms[k]["gap_median_laps"]) for k in pava_keys]
+    stop_match_pct = float(arms[pava_keys[1]]["modal_stop_agreement_rate"]) * 100.0
+
+    b1_raw = ax1.bar(
+        x - width / 2,
+        raw_hard,
+        width=width,
+        color=PALETTE["blue_soft"],
+        edgecolor="black",
+        linewidth=0.8,
+        zorder=3,
+        label="Raw (unprojected)",
+    )
+    b1_pava = ax1.bar(
+        x + width / 2,
+        pava_hard,
+        width=width,
+        color=PALETTE["green_main"],
+        edgecolor="black",
+        linewidth=0.8,
+        hatch="///",
+        zorder=3,
+        label="PAVA monotone",
+    )
+    for bars, vals in ((b1_raw, raw_hard), (b1_pava, pava_hard)):
+        for bar, val in zip(bars, vals, strict=True):
+            ax1.text(
+                bar.get_x() + bar.get_width() / 2.0,
+                val + 2.2,
+                f"{val:.1f}%",
+                ha="center",
+                va="bottom",
+                fontsize=7.0,
+            )
+    ax1.set_ylim(0.0, 108.0)
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(x_labels)
+    ax1.set_ylabel("HARD tire recommended (%)")
+    ax1.set_title(f"(a) HARD selection (N={n_primary}, global grid)")
+    ax1.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
+
+    b2_raw = ax2.bar(
+        x - width / 2,
+        raw_gap,
+        width=width,
+        color=PALETTE["blue_soft"],
+        edgecolor="black",
+        linewidth=0.8,
+        zorder=3,
+    )
+    b2_pava = ax2.bar(
+        x + width / 2,
+        pava_gap,
+        width=width,
+        color=PALETTE["green_main"],
+        edgecolor="black",
+        linewidth=0.8,
+        hatch="///",
+        zorder=3,
+    )
+    ax2.scatter(
+        np.concatenate([x - width / 2, x + width / 2]),
+        raw_med + pava_med,
+        color=PALETTE["amber"],
+        edgecolor="black",
+        linewidth=0.6,
+        marker="D",
+        s=26,
+        zorder=5,
+        label="Median gap",
+    )
+    for bars, vals, meds in ((b2_raw, raw_gap, raw_med), (b2_pava, pava_gap, pava_med)):
+        for bar, val, med in zip(bars, vals, meds, strict=True):
+            label_y = max(val, med) + 0.45
+            ax2.text(
+                bar.get_x() + bar.get_width() / 2.0,
+                label_y,
+                f"{val:.2f}",
+                ha="center",
+                va="bottom",
+                fontsize=7.0,
+            )
+    ax2.set_ylim(0.0, 12.6)
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(x_labels)
+    ax2.set_ylabel("First-stop deviation (laps)")
+    ax2.set_title(f"(b) First-stop gap (all arms: {stop_match_pct:.1f}% match)")
+    ax2.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
+
+    handles1, labels1 = ax1.get_legend_handles_labels()
+    handles2, labels2 = ax2.get_legend_handles_labels()
+    fig.legend(
+        handles1 + handles2,
+        labels1 + labels2,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 1.02),
+        ncol=3,
+        frameon=False,
+        columnspacing=1.2,
+        handlelength=1.6,
+    )
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.90), pad=0.8)
+    return _save_dual(fig, out_dir, "fig4_route_a_factorial")
+
+
 def build_paper_figures(repo_root: Path, out_dir: Path | None = None) -> dict[str, object]:
     """Build all paper PDF/PNG/SVG figures and record SHA-256 provenance."""
     target_dir = out_dir if out_dir is not None else repo_root / "paper" / "figures"
@@ -318,14 +443,24 @@ def build_paper_figures(repo_root: Path, out_dir: Path | None = None) -> dict[st
     fig1_hashes = plot_fig1_s1_and_g1(metrics, target_dir)
     fig2_hashes = plot_fig2_route_a_strategy(metrics, target_dir)
     fig3_hashes = plot_fig3_stage2_loco_pooled(metrics, target_dir)
+    fig4_hashes = plot_fig4_route_a_factorial(metrics, target_dir)
     manifest = {
         "schema": "apexpinn.paper_figures/v1",
         "design_reference": {
             "source": "https://github.com/ChenLiu-1996/figures4papers",
+            "commit": "daa2833f03878454cb9b6ad3f9ecb68acad36ade",
+            "references_consulted": [
+                "scientific-figure-making/SKILL.md",
+                "scientific-figure-making/references/design-theory.md",
+                "scientific-figure-making/references/api.md",
+                "scientific-figure-making/references/common-patterns.md",
+            ],
             "adaptations": (
-                "NeurIPS single-column 5.6 in width, semantic okabe-ito/muted palette, dual marker+color "
-                "encoding for low-LR vs high-LR regimes, paired 95% bootstrap CIs, "
-                "PDF/SVG vector + 300 dpi PNG."
+                "NeurIPS single-column 5.6 in width, Arial/Helvetica/DejaVu Sans fallback stack, "
+                "minimalist top/right-spineless axes, semantic muted palette with black bar edges and "
+                "print-safe diagonal hatching (///), dedicated top shared legend for fig4, paired 95% "
+                "bootstrap CIs, and vector PDF (for pdflatex inclusion, fonttype 42) paired with 300 dpi "
+                "PNG and editable SVG (svg.fonttype='none')."
             ),
         },
         "sources": metrics["sources"],
@@ -333,6 +468,7 @@ def build_paper_figures(repo_root: Path, out_dir: Path | None = None) -> dict[st
             "fig1_s1_identifiability": fig1_hashes,
             "fig2_strategy_route_a": fig2_hashes,
             "fig3_stage2_loco_pooled": fig3_hashes,
+            "fig4_route_a_factorial": fig4_hashes,
         },
     }
     write_json(target_dir / "sources.json", manifest)
