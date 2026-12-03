@@ -72,7 +72,14 @@ def test_export_paper_artifacts_deterministic_in_tmp(tmp_path: Path) -> None:
     assert "\\newcommand{\\ApexTableStageTwoFoldAudit}" in tables_text
     assert "\\newcommand{\\ApexTSixteenGlobalSpeedupWarm}{510.7x}" in macros_text
     assert "\\newcommand{\\ApexTSixteenLocalSpeedupWarm}{617.7x}" in macros_text
+    assert "\\newcommand{\\ApexTSixteenGpuGlobalWarmMs}{2.288}" in macros_text
+    assert "\\newcommand{\\ApexTSixteenGpuGlobalSpeedupWarm}{3856.1x}" in macros_text
+    assert "\\newcommand{\\ApexHoldoutPreCommitShort}{e00147b6}" in macros_text
+    assert "\\newcommand{\\ApexHoldoutEligibleDryN}{20}" in macros_text
+    assert "\\newcommand{\\ApexHoldoutPrimaryHfiveRtwoUnitRMSE}{0.736}" in macros_text
+    assert "\\newcommand{\\ApexHoldoutStratRtwoUnitStopMatchPct}{75.0\\%}" in macros_text
     assert "\\newcommand{\\ApexTableBenchmarkTSixteen}" in tables_text
+    assert "\\newcommand{\\ApexTableHoldoutTwentyFive}" in tables_text
 
 
 def test_zero_unicode_em_dash_in_release_and_paper_sources() -> None:
@@ -81,6 +88,7 @@ def test_zero_unicode_em_dash_in_release_and_paper_sources() -> None:
         REPO_ROOT / "docs/publication.md",
         REPO_ROOT / "docs/status.md",
         REPO_ROOT / "reports/benchmark.md",
+        REPO_ROOT / "reports/holdout_2025.md",
         REPO_ROOT / "paper/main.tex",
         REPO_ROOT / "paper/appendix.tex",
         *sorted((REPO_ROOT / "paper/sections").glob("*.tex")),
