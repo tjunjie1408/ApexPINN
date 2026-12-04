@@ -8,6 +8,8 @@ from pathlib import Path
 
 import matplotlib
 import numpy as np
+from matplotlib.gridspec import GridSpec
+from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Patch
 
 from apexpinn.cloud.artifacts import digest, write_json
 from apexpinn.eval.paper_artifacts import collect_paper_metrics
@@ -16,13 +18,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 PALETTE = {
-    "blue_main": "#0F4D92",
-    "blue_soft": "#3775BA",
-    "green_main": "#2E7D5B",
-    "red_main": "#B64342",
-    "gray_dark": "#3E4752",
-    "gray_mid": "#7B848F",
-    "amber": "#C97A00",
+    "blue_main": "#355F76",
+    "blue_soft": "#6E8897",
+    "green_main": "#58776A",
+    "red_main": "#986053",
+    "gray_dark": "#41494D",
+    "gray_mid": "#737B80",
+    "amber": "#92713E",
 }
 
 
@@ -434,12 +436,516 @@ def plot_fig4_route_a_factorial(metrics: dict, out_dir: Path) -> dict[str, str]:
     return _save_dual(fig, out_dir, "fig4_route_a_factorial")
 
 
+def _draw_box(
+    ax: plt.Axes,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    header: str,
+    lines: list[str],
+    *,
+    header_color: str,
+    face_color: str,
+    edge_color: str,
+    header_h: float = 5.4,
+    body_fontsize: float = 6.05,
+    header_fontsize: float = 6.6,
+) -> None:
+    """Draw a workflow box with a light separator and an accent title."""
+    outer = FancyBboxPatch(
+        (x, y),
+        w,
+        h,
+        boxstyle="square,pad=0.2",
+        facecolor=face_color,
+        edgecolor=edge_color,
+        linewidth=0.85,
+        zorder=2,
+    )
+    ax.add_patch(outer)
+    hdr = FancyBboxPatch(
+        (x, y + h - header_h),
+        w,
+        header_h,
+        boxstyle="square,pad=0.2",
+        facecolor="#F0F2F2",
+        edgecolor=edge_color,
+        linewidth=0.7,
+        zorder=3,
+    )
+    ax.add_patch(hdr)
+    ax.text(
+        x + w / 2.0,
+        y + h - header_h / 2.0,
+        header,
+        ha="center",
+        va="center",
+        color=header_color,
+        fontsize=header_fontsize,
+        fontweight="bold",
+        zorder=4,
+    )
+    body_top = y + h - header_h - 1.2
+    body_h = max(1.0, h - header_h - 1.6)
+    step = body_h / max(1, len(lines))
+    for idx, line in enumerate(lines):
+        ly = body_top - (idx + 0.5) * step
+        ax.text(
+            x + 1.4,
+            ly,
+            line,
+            ha="left",
+            va="center",
+            color="#1E2530",
+            fontsize=body_fontsize,
+            zorder=4,
+        )
+
+
+def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
+    """Plot full-width Figure 1 overview: schematic + frozen 2025 & Dev Route A evidence."""
+    _configure_style()
+    fig = plt.figure(figsize=(5.6, 5.95))
+    gs = GridSpec(
+        3,
+        2,
+        figure=fig,
+        height_ratios=[1.36, 1.48, 1.32],
+        hspace=0.45,
+        wspace=0.35,
+    )
+
+    # Panel (a): Full-width explanatory schematic (inputs -> latent ODE -> separated branches)
+    ax_a = fig.add_subplot(gs[0, :])
+    ax_a.set_xlim(0.0, 100.0)
+    ax_a.set_ylim(0.5, 41.5)
+    ax_a.axis("off")
+    ax_a.text(
+        0.0,
+        40.2,
+        "(a) Supported public inputs, two-state ODE, and separated evaluation pathways",
+        ha="left",
+        va="center",
+        fontsize=8.2,
+        fontweight="bold",
+        color="#1A2230",
+    )
+
+    _draw_box(
+        ax_a,
+        0.4,
+        6.2,
+        25.8,
+        30.4,
+        "Public Telemetry",
+        [
+            r"Lap times $t^{\mathrm{lap}}$ (fuel-corrected)",
+            r"Compound $c \in \{\mathrm{C1..C5}\}$",
+            r"Accel. proxy $q$ (train-scaled)",
+            r"Past-only history ($k \leq t_0$)",
+            r"Unobserved: $T_{\mathrm{bulk}}$, wear",
+        ],
+        header_color=PALETTE["gray_dark"],
+        face_color="#FFFFFF",
+        edge_color=PALETTE["gray_mid"],
+    )
+
+    _draw_box(
+        ax_a,
+        30.4,
+        6.2,
+        30.8,
+        30.4,
+        "Latent Thermal-Wear ODE (M2)",
+        [
+            r"$\mathrm{d}h/\mathrm{d}\tau = k_c(q - h)$, $h(0){=}w(0){=}0$",
+            r"$\mathrm{d}w/\mathrm{d}\tau = \rho_c(1 + \kappa\,\mathrm{ReLU}(h - h_{\mathrm{opt},c}))$",
+            r"$\hat{y}_s = b_s + \gamma_c(h - h_{\mathrm{opt},c})^2 + w$",
+            "Dev: circuit-grouped folds (40 races)",
+            "2025 frozen: 30-mem R2_unit / R2_h2",
+        ],
+        header_color=PALETTE["blue_main"],
+        face_color="#FFFFFF",
+        edge_color="#A5ADB0",
+    )
+
+    _draw_box(
+        ax_a,
+        66.8,
+        22.3,
+        32.8,
+        14.3,
+        "Past-Only Rolling Forecasts",
+        [
+            "Raw anchored member shapes (no PAVA)",
+            "2025 C1-C5: 20 dry races, n=7,086 (h=5)",
+        ],
+        header_color=PALETTE["blue_soft"],
+        face_color="#FFFFFF",
+        edge_color="#A5ADB0",
+        header_h=4.6,
+        body_fontsize=5.85,
+        header_fontsize=6.35,
+    )
+
+    _draw_box(
+        ax_a,
+        66.8,
+        6.2,
+        32.8,
+        14.3,
+        "Retrospective Strategy Sim.",
+        [
+            "Emp. offsets + PAVA tables (256 CRN)",
+            "Dev N=29 | 2025 N=16 (H4 on R2_h2)",
+        ],
+        header_color=PALETTE["green_main"],
+        face_color="#FFFFFF",
+        edge_color="#A5ADB0",
+        header_h=4.6,
+        body_fontsize=5.85,
+        header_fontsize=6.35,
+    )
+
+    arrow_kw = dict(arrowstyle="-|>,head_length=3.5,head_width=2.0", color="#41494D", lw=0.95, zorder=5)
+    ax_a.add_patch(FancyArrowPatch((26.5, 21.4), (30.1, 21.4), **arrow_kw))
+    ax_a.plot([61.5, 64.0], [21.4, 21.4], color="#41494D", lw=0.95, zorder=5)
+    ax_a.plot([64.0, 64.0], [13.3, 29.5], color="#41494D", lw=0.95, zorder=5)
+    ax_a.add_patch(FancyArrowPatch((64.0, 29.5), (66.5, 29.5), **arrow_kw))
+    ax_a.add_patch(FancyArrowPatch((64.0, 13.3), (66.5, 13.3), **arrow_kw))
+
+    ax_a.text(
+        50.0,
+        2.2,
+        (
+            "Cohorts differ by branch (Dev 2023-24 vs. frozen 2025; R2_unit vs. R2_h2); "
+            "arrows show workflow paths, not one sample."
+        ),
+        ha="center",
+        va="center",
+        fontsize=5.75,
+        style="italic",
+        color="#4B5563",
+    )
+
+    # Panel (b): Frozen 2025 h=5 point RMSE vs CRPS + 90% PI width (matched n=7,086)
+    ax_b = fig.add_subplot(gs[1, 0])
+    h25 = metrics["holdout_2025"]
+    h5 = h25["forecasts_primary"]["horizons"]["5"]
+    paired_h5 = h25["forecasts_primary"]["paired"]["5"]
+    models_b = [
+        ("B0_unit", "B0_unit", PALETTE["gray_dark"]),
+        ("R2_unit", "R2_unit", PALETTE["blue_main"]),
+        ("R2_h2", "R2_h2", PALETTE["amber"]),
+    ]
+    xb = np.arange(len(models_b))
+    wb = 0.34
+    rmses = [float(h5[k]["rmse"]) for k, _, _ in models_b]
+    crpss = [float(h5[k]["crps"]) for k, _, _ in models_b]
+    widths = [float(h5[k]["width_90"]) for k, _, _ in models_b]
+    covs = [float(h5[k]["coverage_90"]) * 100.0 for k, _, _ in models_b]
+    b_colors = [c for _, _, c in models_b]
+
+    bars_rmse = ax_b.bar(
+        xb - wb / 2,
+        rmses,
+        width=wb,
+        color=b_colors,
+        edgecolor="black",
+        linewidth=0.75,
+        zorder=3,
+    )
+    bars_crps = ax_b.bar(
+        xb + wb / 2,
+        crpss,
+        width=wb,
+        color=b_colors,
+        alpha=0.58,
+        edgecolor="black",
+        linewidth=0.75,
+        hatch="///",
+        zorder=3,
+    )
+    for bar, val in zip(bars_rmse, rmses, strict=True):
+        ax_b.text(
+            bar.get_x() + bar.get_width() / 2.0,
+            val + 0.022,
+            f"{val:.3f}",
+            ha="center",
+            va="bottom",
+            fontsize=6.3,
+            fontweight="bold",
+        )
+    for bar, val in zip(bars_crps, crpss, strict=True):
+        ax_b.text(
+            bar.get_x() + bar.get_width() / 2.0,
+            val + 0.022,
+            f"{val:.3f}",
+            ha="center",
+            va="bottom",
+            fontsize=6.2,
+        )
+    xlabels_b = [
+        f"{lbl}\nW90: {w:.2f}s\n({cov:.1f}%)"
+        for (_, lbl, _), w, cov in zip(models_b, widths, covs, strict=True)
+    ]
+    ax_b.set_xticks(xb)
+    ax_b.set_xticklabels(xlabels_b, fontsize=6.4)
+    ax_b.set_ylim(0.0, 1.14)
+    ax_b.set_ylabel("Error / CRPS (s)", fontsize=7.8)
+    n_h5 = int(h5["R2_unit"]["n_forecasts"])
+    n_ev = int(h5["R2_unit"]["n_events"])
+    ax_b.set_title(
+        f"(b) 2025 h=5 forecasts ({n_ev} races, n={n_h5:,})",
+        fontsize=8.0,
+        fontweight="bold",
+        pad=5,
+    )
+    ax_b.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
+
+    p_rmse = Patch(facecolor="#94A3B8", edgecolor="black", linewidth=0.75, label="RMSE (solid)")
+    p_crps = Patch(
+        facecolor="#CBD5E1",
+        edgecolor="black",
+        linewidth=0.75,
+        hatch="///",
+        label="CRPS (hatched)",
+    )
+    ax_b.legend(
+        handles=[p_rmse, p_crps],
+        frameon=False,
+        loc="upper left",
+        ncol=2,
+        fontsize=6.05,
+        columnspacing=0.7,
+        handlelength=1.3,
+    )
+    r2_vs_b0 = paired_h5["R2_unit_vs_B0_unit"]
+    ax_b.text(
+        0.5,
+        0.825,
+        (
+            f"R2_unit vs B0_unit: {r2_vs_b0['rel_rmse_reduction'] * 100:+.2f}% "
+            f"[{r2_vs_b0['ci95_low'] * 100:+.2f}, {r2_vs_b0['ci95_high'] * 100:+.2f}]%"
+        ),
+        transform=ax_b.transAxes,
+        ha="center",
+        va="center",
+        fontsize=5.8,
+        color="#1E2530",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#F8FAFC", edgecolor="#CBD5E1", lw=0.6),
+    )
+
+    # Panel (c): Dev 2023-24 Route A same-cohort calibration (N=29)
+    ax_c = fig.add_subplot(gs[1, 1])
+    arms = metrics["route_a"]["arms"]
+    n_dev = int(metrics["route_a"]["primary_events"])
+    cal_specs = [
+        ("global_m2_v1_db_0.3_mean", "Assumed\nraw", PALETTE["gray_mid"], ""),
+        ("global_m2_pava_db_0.30_mean", "Assumed\n+PAVA", PALETTE["gray_mid"], "///"),
+        ("global_m2_emp_unproj_mean", "Emp.\nraw", PALETTE["blue_main"], ""),
+        ("global_m2_emp_pava_mean", "Emp.\n+PAVA", PALETTE["blue_main"], "///"),
+    ]
+    xc = np.arange(len(cal_specs))
+    hard_vals = [float(arms[k]["hard_usage_rate"]) * 100.0 for k, _, _, _ in cal_specs]
+    match_vals = [float(arms[k]["modal_stop_agreement_rate"]) * 100.0 for k, _, _, _ in cal_specs]
+    for idx, (_, _, col, hatch) in enumerate(cal_specs):
+        ax_c.bar(
+            xc[idx],
+            hard_vals[idx],
+            width=0.58,
+            color=col,
+            edgecolor="black",
+            linewidth=0.75,
+            hatch=hatch,
+            zorder=3,
+        )
+        ax_c.text(
+            xc[idx],
+            hard_vals[idx] + 2.4,
+            f"{hard_vals[idx]:.1f}%",
+            ha="center",
+            va="bottom",
+            fontsize=6.4,
+            fontweight="bold" if idx in (0, 3) else "normal",
+        )
+    (match_line,) = ax_c.plot(
+        xc,
+        match_vals,
+        color=PALETTE["gray_dark"],
+        linestyle="--",
+        linewidth=1.0,
+        marker="D",
+        markersize=3.8,
+        markerfacecolor=PALETTE["amber"],
+        markeredgecolor="black",
+        markeredgewidth=0.5,
+        zorder=5,
+        label=f"Stop match ({match_vals[0]:.1f}%)",
+    )
+    p_hard = Patch(facecolor="#94A3B8", edgecolor="black", linewidth=0.75, label="HARD % (bars)")
+    ax_c.set_xticks(xc)
+    ax_c.set_xticklabels([lbl for _, lbl, _, _ in cal_specs], fontsize=6.6)
+    ax_c.set_ylim(0.0, 118.0)
+    ax_c.set_ylabel("Rate across races (%)", fontsize=7.8)
+    ax_c.set_title(
+        f"(c) Dev 2023-24 calibration (N={n_dev})",
+        fontsize=8.0,
+        fontweight="bold",
+        pad=5,
+    )
+    ax_c.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
+    ax_c.legend(
+        handles=[p_hard, match_line],
+        frameon=False,
+        loc="upper left",
+        ncol=1,
+        fontsize=5.95,
+        handlelength=1.5,
+        labelspacing=0.25,
+    )
+
+    # Panel (d): Frozen 2025 paired first-stop gap differences (95% CI)
+    ax_d = fig.add_subplot(gs[2, 0])
+    sp = h25["strategy_primary"]
+    p_all = sp["paired_all"]["r2_unit_vs_b0_unit"]
+    p_cln = sp["paired_primary_clean"]["r2_unit_vs_b0_unit"]
+    p_h2 = sp["paired_all"]["r2_h2_vs_r2_unit"]
+    forest_rows = [
+        ("R2_unit - B0_unit\nPrimary (N=16)", p_all, PALETTE["blue_main"], "o"),
+        ("R2_unit - B0_unit\nClean (N=13)", p_cln, PALETTE["blue_soft"], "s"),
+        ("R2_h2 - R2_unit\nPrimary (N=16)", p_h2, PALETTE["amber"], "^"),
+    ]
+    yd = np.arange(len(forest_rows))[::-1]
+    ax_d.axvline(0.0, color=PALETTE["gray_dark"], linestyle="--", linewidth=0.9, zorder=1)
+    for y_pos, (_, row, col, mkr) in zip(yd, forest_rows, strict=True):
+        est = float(row["gap_diff_mean_laps"])
+        lo = float(row["gap_diff_ci95_low"])
+        hi = float(row["gap_diff_ci95_high"])
+        hi_str = f"{hi:+.3f}" if abs(hi) < 0.14 else f"{hi:+.2f}"
+        ax_d.errorbar(
+            est,
+            y_pos,
+            xerr=[[max(0.0, est - lo)], [max(0.0, hi - est)]],
+            fmt=mkr,
+            color=col,
+            ecolor=col,
+            elinewidth=1.25,
+            capsize=2.8,
+            markersize=4.5,
+            markeredgecolor="black",
+            markeredgewidth=0.5,
+            zorder=4,
+        )
+        ax_d.text(
+            est,
+            y_pos + 0.25,
+            f"{est:+.2f} [{lo:+.2f}, {hi_str}]",
+            ha="center",
+            va="bottom",
+            fontsize=6.0,
+            color="#1E2530",
+            bbox=dict(boxstyle="square,pad=0.06", facecolor="white", edgecolor="none", alpha=0.90),
+            zorder=5,
+        )
+    ax_d.set_yticks(yd)
+    ax_d.set_yticklabels([lbl for lbl, _, _, _ in forest_rows], fontsize=6.4)
+    ax_d.set_xlim(-6.0, 3.7)
+    ax_d.set_ylim(-0.55, 2.75)
+    ax_d.set_xlabel("First-stop gap diff (laps, <0 closer)", fontsize=7.5)
+    ax_d.set_title(
+        "(d) 2025 strategy gap (95% paired CI)",
+        fontsize=8.0,
+        fontweight="bold",
+        pad=5,
+    )
+    ax_d.grid(axis="x", linestyle=":", alpha=0.35, zorder=0)
+
+    # Panel (e): Frozen 2025 R2_h2 H4 rank stability & objective sensitivity (N=16)
+    ax_e = fig.add_subplot(gs[2, 1])
+    h4_25 = sp["h4_all"]
+    diag = h25["diagnostics"]
+    e_specs = [
+        ("Single-mem.\nboot.", h4_25["global_boot_r2_single1_point"], PALETTE["red_main"]),
+        ("30-mem. Ens.\nboot. (mean)", h4_25["global_boot_r2_ens30_mean"], PALETTE["blue_main"]),
+        ("30-mem. Ens.\npit-loss shift", h4_25["global_pit_shift_r2_h2_mean"], PALETTE["green_main"]),
+    ]
+    xe = np.arange(len(e_specs))
+    e_means = [float(row["mean_tau"]) for _, row, _ in e_specs]
+    e_mins = [float(row["min_tau"]) for _, row, _ in e_specs]
+    e_cols = [c for _, _, c in e_specs]
+    ax_e.bar(
+        xe,
+        e_means,
+        width=0.52,
+        color=e_cols,
+        edgecolor="black",
+        linewidth=0.75,
+        alpha=0.92,
+        zorder=3,
+    )
+    min_sc = ax_e.scatter(
+        xe,
+        e_mins,
+        color=PALETTE["amber"],
+        edgecolor="black",
+        linewidth=0.55,
+        marker="D",
+        s=24,
+        zorder=5,
+        label=r"Min $\tau$",
+    )
+    for idx, m_val in enumerate(e_means):
+        ax_e.text(idx, m_val + 0.015, f"{m_val:.3f}", ha="center", va="bottom", fontsize=6.4)
+    ax_e.set_xticks(xe)
+    ax_e.set_xticklabels([lbl for lbl, _, _ in e_specs], fontsize=6.4)
+    ax_e.set_ylim(0.0, 1.16)
+    ax_e.set_ylabel(r"Kendall $\tau$ (R2_h2)", fontsize=7.8)
+    ax_e.set_title(
+        "(e) 2025 R2_h2 stability (N=16)",
+        fontsize=8.0,
+        fontweight="bold",
+        pad=5,
+    )
+    ax_e.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
+    p_mean = Patch(facecolor="#94A3B8", edgecolor="black", linewidth=0.75, label=r"Mean $\tau$")
+    ax_e.legend(
+        handles=[p_mean, min_sc],
+        frameon=False,
+        loc="upper left",
+        ncol=2,
+        fontsize=6.0,
+        columnspacing=0.6,
+        handlelength=1.2,
+    )
+    diff_w = int(diag["r2_h2_mean_vs_p90_diff_winner"])
+    diff_s = int(diag["r2_h2_mean_vs_p90_diff_stops"])
+    tot_w = int(diag["r2_h2_mean_vs_p90_total"])
+    ax_e.text(
+        0.5,
+        0.09,
+        f"Mean vs p90: {diff_w}/{tot_w} winner flips ({diff_s}/{tot_w} stops)",
+        transform=ax_e.transAxes,
+        ha="center",
+        va="center",
+        fontsize=5.8,
+        color="#41494D",
+        bbox=dict(boxstyle="round,pad=0.22", facecolor="#FAFAF9", edgecolor="#B8B9B8", lw=0.65),
+        zorder=6,
+    )
+
+    fig.subplots_adjust(left=0.10, right=0.985, top=0.965, bottom=0.085)
+    return _save_dual(fig, out_dir, "fig_overview_pipeline")
+
+
 def build_paper_figures(repo_root: Path, out_dir: Path | None = None) -> dict[str, object]:
     """Build all paper PDF/PNG/SVG figures and record SHA-256 provenance."""
     target_dir = out_dir if out_dir is not None else repo_root / "paper" / "figures"
     target_dir.mkdir(parents=True, exist_ok=True)
     metrics = collect_paper_metrics(repo_root)
 
+    overview_hashes = plot_fig_overview_pipeline(metrics, target_dir)
     fig1_hashes = plot_fig1_s1_and_g1(metrics, target_dir)
     fig2_hashes = plot_fig2_route_a_strategy(metrics, target_dir)
     fig3_hashes = plot_fig3_stage2_loco_pooled(metrics, target_dir)
@@ -458,13 +964,16 @@ def build_paper_figures(repo_root: Path, out_dir: Path | None = None) -> dict[st
             "adaptations": (
                 "NeurIPS single-column 5.6 in width, Arial/Helvetica/DejaVu Sans fallback stack, "
                 "minimalist top/right-spineless axes, semantic muted palette with black bar edges and "
-                "print-safe diagonal hatching (///), dedicated top shared legend for fig4, paired 95% "
+                "print-safe diagonal hatching (///), multi-panel composite Figure 1 (fig_overview_pipeline) "
+                "pairing a flat vector workflow schematic with explicitly cohort-separated frozen 2025 "
+                "and Dev Route A evidence panels, dedicated top shared legend for fig4, paired 95% "
                 "bootstrap CIs, and vector PDF (for pdflatex inclusion, fonttype 42) paired with 300 dpi "
                 "PNG and editable SVG (svg.fonttype='none')."
             ),
         },
         "sources": metrics["sources"],
         "figures": {
+            "fig_overview_pipeline": overview_hashes,
             "fig1_s1_identifiability": fig1_hashes,
             "fig2_strategy_route_a": fig2_hashes,
             "fig3_stage2_loco_pooled": fig3_hashes,

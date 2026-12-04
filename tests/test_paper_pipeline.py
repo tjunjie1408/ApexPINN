@@ -106,10 +106,16 @@ def test_build_paper_figures_writes_factorial_figure_and_provenance(tmp_path: Pa
 
     manifest = mod.build_paper_figures(REPO_ROOT, tmp_path)
     assert manifest["design_reference"]["commit"] == "daa2833f03878454cb9b6ad3f9ecb68acad36ade"
-    assert "fig4_route_a_factorial" in manifest["figures"]
-    for ext in ("pdf", "png", "svg"):
-        fig_file = tmp_path / f"fig4_route_a_factorial.{ext}"
-        assert fig_file.is_file() and fig_file.stat().st_size > 0
+    for stem in ("fig_overview_pipeline", "fig4_route_a_factorial"):
+        assert stem in manifest["figures"]
+        for ext in ("pdf", "png", "svg"):
+            fig_file = tmp_path / f"{stem}.{ext}"
+            assert fig_file.is_file() and fig_file.stat().st_size > 0
+    overview_svg = (tmp_path / "fig_overview_pipeline.svg").read_text(encoding="utf-8")
+    assert "0.736" in overview_svg
+    assert "0.420" in overview_svg
+    assert "86.2%" in overview_svg
+    assert "14/16" in overview_svg
     svg_text = (tmp_path / "fig4_route_a_factorial.svg").read_text(encoding="utf-8")
     assert "86.2%" in svg_text
     assert "10.00" in svg_text
