@@ -16,7 +16,7 @@ ApexPINN strictly decouples manuscript expression from repository engineering so
 | Manuscript Name | Repository Identifier | Physical Mechanism & Primary Code / Artifact Location |
 | :--- | :--- | :--- |
 | `M1` | `M1` | Collocation PINN with unconstrained per-compound rates (`src/apexpinn/models/pinn.py`) |
-| `M2` (synthetic / 6-fold / 30-member) | `M2`, `M2_v1` | Adaptive Diffrax neural ODE; 6-fold `phi_mid` checkpoints form the 30-member frozen ensemble (`src/apexpinn/models/ode_model.py`, `experiments/m2_mid_sixfold_20261112_final_v1/review.json`) |
+| `M2` (synthetic / 6-fold / 30-member) | `M2`, `M2_v1` | Adaptive Diffrax mechanistic ODE; 6-fold `phi_mid` checkpoints form the 30-member frozen ensemble (`src/apexpinn/models/ode_model.py`, `data/reviews/m2_mid_sixfold_20261112_final_v1/review.json`) |
 | `M2` (3-start) | `M2v2` | Identical Diffrax ODE re-run with 3 random initializations per seed on synthetic recovery (`src/apexpinn/train/identifiability_study.py`) |
 | `hierarchical M2` (`Hier. M2`) | `m2_route_a/v1` | Monotone hierarchical ODE with ordered wear `rho_C1 < ... < rho_C5`, shared compound offsets `delta_b_c`, centered stint offsets, and learned circuit severity `alpha_j` (`src/apexpinn/models/ode_route_a.py`, `src/apexpinn/physics/monotone_residuals.py`) |
 | `M2-unit` | `R2_unit` | Frozen 30-member `M2` ensemble with unit circuit severity `alpha_j = 1.0`: raw anchored shapes in rolling forecasts (`alpha_j = 1.0`, no PAVA/offsets) and empirical-offset + PAVA tables in pit-strategy simulation (`src/apexpinn/models/r2_freeze.py`, `src/apexpinn/eval/holdout_2025.py`) |
@@ -57,6 +57,18 @@ Migrated from the manuscript appendix so internal engineering codes remain docum
 | Post-hoc audit | Zero-fit CRPS/PIT, Dev `M2` pooled uncertainty, ex-Lusail & flip-cost audit | `data/reviews/paper_posthoc_diagnostics_20261204/diagnostics.json`, `scripts/compute_paper_posthoc_diagnostics.py` |
 | Provenance sources | All 12 cryptographic input manifests for paper artifacts | `paper/generated/provenance.json`, `paper/figures/sources.json`, `reports/figures/derived_numbers.json` |
 
+### Figure Stem Mapping
+
+Figure filenames preserve their original on-disk stems under `paper/figures/` so LaTeX inclusions and historical `sources.json` references remain stable while rendered panels and titles use Scientific-Layer names (`M2-unit`, `M2-scaled`, `Hier. M2`, post-hoc table calibration, six-fold CV):
+
+| Disk Stem | Manuscript Figure | Rendered Scope |
+| :--- | :--- | :--- |
+| `fig_overview_pipeline` | Figure 1 | Mechanism, holdout `M2-unit` vs. `B0-unit`, calibration ablation, `M2-scaled` rank stability |
+| `fig1_s1_identifiability` | Figure 2 | Synthetic parameter recovery (`M1`, `M2`, `M2` 3-start) and 6-fold CV baseline horizons |
+| `fig2_strategy_route_a` | Figure 3 | Development post-hoc table calibration (`HARD` usage, ensemble/pit rank stability) |
+| `fig3_stage2_loco_pooled` | Figure 4 | Six-fold CV hierarchical `M2` fold/pooled `H=5` reductions and raw strategy trade-offs |
+| `fig4_route_a_factorial` | Figure 5 | Development global search ablation factorial (offsets vs. PAVA projection) |
+
 ### Zero-Fit Manuscript Regeneration Commands
 
 ```bash
@@ -74,8 +86,11 @@ and selected generated reports/figures under the curated allowlist in
 `configs/release_manifest_v1.yaml`. Keep the README's status and limitations aligned with the
 released evidence. Existing tracked scientific records stay intact; do not rewrite their history to
 make the tree look smaller. Under the author's publication preference, the manuscript directory
-(`paper/`) remains excluded locally via `.git/info/exclude` outside public Git commits and is linked
-later via its published preprint DOI.
+(`paper/`) remains excluded locally via `.git/info/exclude` and from `github_code.allowed_paths`
+outside public Git commits, and will be linked later via its published preprint DOI. Inside
+`paper/figures/`, matching `300`-dpi PNGs, editable SVGs, and `paper/figures/*.pdf` vector assets are
+retained strictly as a documented `pdflatex`-inclusion exception, while compiled `paper/main.pdf` and
+all other `paper/*.pdf` files stay excluded from releases.
 
 Large data/checkpoints, credentials, Terraform state, local instructions, MCP/Colab receipts,
 row-level baseline `study.json` dumps, downloaded tools and one-off verification scripts are

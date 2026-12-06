@@ -19,6 +19,7 @@ from scipy.special import ndtr, ndtri  # noqa: E402
 
 from apexpinn.cloud.artifacts import digest, write_json  # noqa: E402
 from apexpinn.eval.bootstrap import paired_bootstrap_rel_rmse  # noqa: E402
+from apexpinn.eval.holdout_2025 import DEFAULT_STRATEGY_N_ROLLOUTS  # noqa: E402
 from apexpinn.eval.metrics import crps_gaussian_mixture, mae, rmse  # noqa: E402
 from apexpinn.eval.protocol import ForecastRecord  # noqa: E402
 from apexpinn.eval.route_a_stage1_review import (  # noqa: E402
@@ -572,12 +573,32 @@ def _compute_dev_m2_v1_h5_uncertainty(
 ) -> dict[str, Any]:
     m2_path = (repo_root / DEFAULT_M2_SIXFOLD_REVIEW_JSON).resolve()
     m2_rev = _read_json(m2_path)
+    if m2_rev.get("schema") != "apexpinn.fold_review/v1":
+        raise ValueError(f"unexpected M2 sixfold review schema: {m2_rev.get('schema')!r}")
     sources["m2_mid_sixfold_review"] = {
         "path": m2_path.relative_to(repo_root).as_posix(),
         "sha256": digest(m2_path),
     }
-    sigma_path = (repo_root / DEFAULT_R2_BUNDLE_DIR / "calibration_sigma.json").resolve()
+    bundle_dir = (repo_root / DEFAULT_R2_BUNDLE_DIR).resolve()
+    manifest = _read_json(bundle_dir / "sha256_manifest.json")
+    manifest_files = manifest["files"]
+
+    static_spec_path = bundle_dir / "static_spec.json"
+    static_spec_sha = digest(static_spec_path)
+    if static_spec_sha != str(manifest_files["static_spec.json"]["sha256"]):
+        raise ValueError("R2 static_spec.json SHA-256 mismatch against sha256_manifest.json")
+    static_spec = _read_json(static_spec_path)
+    if static_spec.get("schema") != "apexpinn.r2_static_spec/v1":
+        raise ValueError(f"unexpected static_spec schema: {static_spec.get('schema')!r}")
+
+    sigma_path = bundle_dir / "calibration_sigma.json"
+    sigma_sha = digest(sigma_path)
+    if sigma_sha != str(manifest_files["calibration_sigma.json"]["sha256"]):
+        raise ValueError("R2 calibration_sigma.json SHA-256 mismatch against sha256_manifest.json")
     member_noise = np.asarray(_read_json(sigma_path)["member_noise_s"], dtype=np.float64)
+    f3_indices = [idx for idx, member in enumerate(static_spec["members"]) if str(member.get("fold")) == "F3"]
+    if not f3_indices:
+        raise ValueError("static_spec.json missing F3 fold member indices")
 
     pooled_h5 = {
         str(row["model"]): row
@@ -606,7 +627,9 @@ def _compute_dev_m2_v1_h5_uncertainty(
             "min": float(np.min(member_noise)),
             "max": float(np.max(member_noise)),
             "rms": float(math.sqrt(float(np.mean(member_noise**2)))),
-            "f3_outlier_scales_s": sorted(float(x) for x in member_noise[10:15] if x > 1.5),
+            "f3_outlier_scales_s": sorted(
+                float(member_noise[idx]) for idx in f3_indices if member_noise[idx] > 1.5
+            ),
             "b0_pooled_noise_s": float(h25_rev["provenance"]["b0_noise_s"]),
         },
     }
@@ -994,14 +1017,24 @@ def _compute_strategy_audits(
 ) -> dict[str, Any]:
     ra_path = (repo_root / FROZEN_ROUTE_A_EVAL_JSON).resolve()
     ra = _read_json(ra_path)
+    if ra.get("schema") != "apexpinn.route_a_eval/v1":
+        raise ValueError(f"unexpected route_a_eval schema: {ra.get('schema')!r}")
     sources["route_a_eval"] = {
         "path": ra_path.relative_to(repo_root).as_posix(),
         "sha256": digest(ra_path),
     }
-    cb_path = (repo_root / DEFAULT_R2_BUNDLE_DIR / "calibration_bundle.json").resolve()
+    bundle_dir = (repo_root / DEFAULT_R2_BUNDLE_DIR).resolve()
+    manifest_files = _read_json(bundle_dir / "sha256_manifest.json")["files"]
+    cb_path = bundle_dir / "calibration_bundle.json"
+    if digest(cb_path) != str(manifest_files["calibration_bundle.json"]["sha256"]):
+        raise ValueError("R2 calibration_bundle.json SHA-256 mismatch against sha256_manifest.json")
     cb = _read_json(cb_path)
+    if cb.get("schema") != "apexpinn.r2_calibration_bundle/v1":
+        raise ValueError(f"unexpected calibration_bundle schema: {cb.get('schema')!r}")
     s2_pooled_path = (repo_root / DEFAULT_POOLED_OUT_DIR / "review.json").resolve()
     s2_pooled_rev = _read_json(s2_pooled_path)
+    if s2_pooled_rev.get("schema") != "apexpinn.route_a_stage2_pooled_review/v1":
+        raise ValueError(f"unexpected pooled stage2 schema: {s2_pooled_rev.get('schema')!r}")
 
     dev_primary = [ev for ev in ra["events"] if ev.get("stratum") == "primary_clean_green_1_or_2_stop"]
     if len(dev_primary) != 29:
@@ -1082,6 +1115,37 @@ def _compute_strategy_audits(
     )
 
     h4_all = h25_rev["strategy"]["primary_c1_c5"]["summary"]["h4_all"]
+    strat_summary = h25_rev["strategy"]["primary_c1_c5"]["summary"]
+    n_rollouts = int(
+        strat_summary.get("n_rollouts")
+        or h25_rev["provenance"].get("strategy_n_rollouts")
+        or DEFAULT_STRATEGY_N_ROLLOUTS
+    )
+    if n_rollouts < 1:
+        raise ValueError(f"expected positive n_rollouts for holdout MC SE, got {n_rollouts}")
+    ra_2024_prim_2s = [
+        ev
+        for ev in ra["events"]
+        if str(ev["event_id"]).startswith("2024_")
+        and ev.get("stratum") == "primary_clean_green_1_or_2_stop"
+        and int(ev["modal_clean_stops"]) == 2
+    ]
+    h2_2024_primary_recall = {
+        "n_two_stop_races": len(ra_2024_prim_2s),
+        "base_two_stop_recall": (
+            float(sum(int(ev["arms"]["global_m2_emp_pava_mean"]["n_stops"]) == 2 for ev in ra_2024_prim_2s))
+            / float(len(ra_2024_prim_2s))
+        ),
+        "h2_two_stop_recall": (
+            float(
+                sum(
+                    int(ev["arms"]["global_m2_h2_sev_emp_pava_mean"]["n_stops"]) == 2
+                    for ev in ra_2024_prim_2s
+                )
+            )
+            / float(len(ra_2024_prim_2s))
+        ),
+    }
     return {
         "hard_usage_min": float(HARD_USAGE_MIN),
         "dev_primary_29": dev_29_summary,
@@ -1089,6 +1153,7 @@ def _compute_strategy_audits(
             "excluded_events": excluded,
             "arms": dev_28_summary,
         },
+        "dev_h2_2024_primary_two_stop_recall": h2_2024_primary_recall,
         "holdout_2025_primary_16": {
             arm: _summarize_strategy_arm(h25_events, arm) for arm in HOLDOUT_STRATEGY_ARMS
         },
@@ -1100,6 +1165,7 @@ def _compute_strategy_audits(
         },
         "holdout_2025_c6_3": {arm: _summarize_strategy_arm(h25_c6, arm) for arm in HOLDOUT_STRATEGY_ARMS},
         "holdout_2025_r2_h2_mean_vs_p90_gaps": {
+            "n_rollouts": n_rollouts,
             "n_events": len(h25_events),
             "n_flipped": len(r2_h2_flip_costs),
             "n_stop_changed": r2_h2_stop_changed,
@@ -1108,8 +1174,8 @@ def _compute_strategy_audits(
             "max_mean_cost_s": float(np.max(r2_h2_flip_costs)),
             "rollout_std_min_s": float(np.min(r2_h2_stds)),
             "rollout_std_max_s": float(np.max(r2_h2_stds)),
-            "single_arm_mc_se_min_s": float(np.min(r2_h2_stds) / math.sqrt(256.0)),
-            "single_arm_mc_se_max_s": float(np.max(r2_h2_stds) / math.sqrt(256.0)),
+            "single_arm_mc_se_min_s": float(np.min(r2_h2_stds) / math.sqrt(float(n_rollouts))),
+            "single_arm_mc_se_max_s": float(np.max(r2_h2_stds) / math.sqrt(float(n_rollouts))),
         },
         "holdout_2025_gap_exact_sign_flip": {
             "primary_16_p_two_sided": _exact_sign_flip_p_value(_event_gap_diffs(h25_events)),
@@ -1142,15 +1208,19 @@ def _compute_pava_alteration_audit(
 ) -> dict[str, Any]:
     """Audit how often lapwise PAVA alters min-anchored frozen R2 shapes across 2025 races."""
     bundle_dir = (repo_root / DEFAULT_R2_BUNDLE_DIR).resolve()
+    manifest_files = _read_json(bundle_dir / "sha256_manifest.json")["files"]
     bundle = load_r2_frozen_bundle(bundle_dir)
     for key_name, fname in (
         ("holdout_2025_r2_static_spec", "static_spec.json"),
         ("holdout_2025_r2_calibration_bundle", "calibration_bundle.json"),
     ):
         fpath = bundle_dir / fname
+        actual_sha = digest(fpath)
+        if actual_sha != str(manifest_files[fname]["sha256"]):
+            raise ValueError(f"R2 {fname} SHA-256 mismatch against sha256_manifest.json")
         sources[key_name] = {
             "path": fpath.relative_to(repo_root).as_posix(),
-            "sha256": digest(fpath),
+            "sha256": actual_sha,
         }
 
     elig_map = {str(row["event_id"]): row for row in h25_rev["eligibility"]}

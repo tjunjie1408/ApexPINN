@@ -6,6 +6,9 @@ import hashlib
 import json
 from pathlib import Path
 
+import numpy as np
+import pytest
+
 from apexpinn.eval.paper_artifacts import (
     INPUT_RELATIVE_PATHS,
     export_paper_artifacts,
@@ -14,6 +17,16 @@ from apexpinn.eval.paper_artifacts import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+_MISSING_LOCAL_INPUTS = [
+    rel.as_posix() for rel in INPUT_RELATIVE_PATHS.values() if not (REPO_ROOT / rel).is_file()
+]
+_R2_BUNDLE_PRESENT = (
+    REPO_ROOT / "data/frozen_predictors/r2_m2_v1_route_a_20261202/static_spec.json"
+).is_file()
+_POSTHOC_DIAG_PRESENT = (
+    REPO_ROOT / "data/reviews/paper_posthoc_diagnostics_20261204/diagnostics.json"
+).is_file()
+_PAPER_SOURCES_PRESENT = (REPO_ROOT / "paper/extra_pkgs.tex").is_file()
 
 
 def test_release_allowlist_blocks_raw_f1_data_and_private_docs() -> None:
@@ -58,11 +71,36 @@ def test_release_allowlist_blocks_raw_f1_data_and_private_docs() -> None:
                 "data/reviews/holdout_2025_r2_20261202/verification.json",
                 "data/reviews/holdout_2025_r2_20261202/eligibility_2025.json",
                 "data/reviews/paper_posthoc_diagnostics_20261204/diagnostics.json",
-                "paper/main.tex",
+                "paper/figures/fig1_s1_identifiability.svg",
                 "LICENSE",
                 "CITATION.cff",
             ],
             manifest,
+        )
+        == []
+    )
+    assert len(validate_release_candidate_paths(["paper/main.tex"], manifest)) == 1
+    assert len(validate_release_candidate_paths(["paper/main.tex"], manifest, target="github_code")) == 1
+    assert (
+        len(
+            validate_release_candidate_paths(
+                ["paper/figures/fig1_s1_identifiability.svg"],
+                manifest,
+                target="github_code",
+            )
+        )
+        == 1
+    )
+    assert (
+        validate_release_candidate_paths(
+            [
+                "paper/figures/fig1_s1_identifiability.png",
+                "paper/figures/fig1_s1_identifiability.svg",
+                "paper/figures/fig1_s1_identifiability.pdf",
+                "paper/generated/provenance.json",
+            ],
+            manifest,
+            target="huggingface_dataset",
         )
         == []
     )
@@ -115,6 +153,22 @@ def test_release_allowlist_blocks_raw_f1_data_and_private_docs() -> None:
         "experiments/g0_development_20261103/acceptance.json/evil.parquet",
         "experiments/g1_real_20261103/phi_mid.parquet",
         "experiments/g1_real_20261103/origin_audit.jsonl",
+        "reports/forecasts.jsonl.gz",
+        "reports/summary.csv",
+        "reports/summary.tsv",
+        "experiments/s1/cache.npz",
+        "experiments/s1/table.feather",
+        "experiments/s1/model.pkl",
+        "experiments/s1/state.h5",
+        ".env.local",
+        "configs/.env.prod",
+        "infra/terraform.tfstate",
+        "infra/prod.tfvars",
+        "notebooks/.ipynb_checkpoints/train.ipynb",
+        "docs/RECORD.md",
+        "scripts/AGENTS.md",
+        "paper/supplement.pdf",
+        "paper/sections/draft.pdf",
         "paper/generated/build_receipt.json",
         "paper/main.pdf",
         "paper/main.log",
@@ -130,6 +184,7 @@ def test_release_allowlist_blocks_raw_f1_data_and_private_docs() -> None:
     assert validate_release_candidate_paths(hf_inputs, manifest, target="huggingface_dataset") == []
 
 
+@pytest.mark.skipif(not _PAPER_SOURCES_PRESENT, reason="local excluded paper/ sources unavailable")
 def test_double_blind_guards_present_in_extra_pkgs() -> None:
     extra = (REPO_ROOT / "paper/extra_pkgs.tex").read_text(encoding="utf-8")
     assert "\\if@submission" in extra
@@ -137,11 +192,11 @@ def test_double_blind_guards_present_in_extra_pkgs() -> None:
     assert "\\textbf{Anonymous Author(s)}" in extra
 
 
+@pytest.mark.skipif(not _R2_BUNDLE_PRESENT, reason="local frozen R2 bundle unavailable")
 def test_r2_unit_vs_h2_table_config_hash_isolation() -> None:
     import jax
 
     jax.config.update("jax_enable_x64", True)
-    import pytest
 
     from apexpinn.models.r2_freeze import (
         DEFAULT_R2_BUNDLE_DIR,
@@ -213,6 +268,7 @@ def test_r2_unit_vs_h2_table_config_hash_isolation() -> None:
         simulate(tbl_h2, batch, race_unit, n_rollouts=1, key=jax.random.key(0))
 
 
+@pytest.mark.skipif(not _R2_BUNDLE_PRESENT, reason="local frozen R2 bundle unavailable")
 def test_holdout_strategy_enforces_table_config_hash(monkeypatch) -> None:
     import jax
     import numpy as np
@@ -268,6 +324,7 @@ def test_holdout_strategy_enforces_table_config_hash(monkeypatch) -> None:
     )
 
     recorded_hashes: list[tuple[str | None, str | None]] = []
+    recorded_np_hashes: list[tuple[str | None, str | None]] = []
 
     def _fake_output(strategies) -> SimulationOutput:
         n = len(strategies.strategy_ids)
@@ -286,12 +343,15 @@ def test_holdout_strategy_enforces_table_config_hash(monkeypatch) -> None:
     def _stub_sim(tables, strategies, race, n_rollouts, key):
         del n_rollouts, key
         recorded_hashes.append((tables.table_config_hash, race.expected_table_config_hash))
+        assert tables.metadata.get("table_config_hash") == tables.table_config_hash
         tables.verify_table_config_hash(str(race.expected_table_config_hash))
         return _fake_output(strategies)
 
     def _stub_sim_np(tables, strategies, race, **kwargs):
         del kwargs
         assert race.expected_table_config_hash is not None
+        recorded_np_hashes.append((tables.table_config_hash, race.expected_table_config_hash))
+        assert tables.metadata.get("table_config_hash") == tables.table_config_hash
         tables.verify_table_config_hash(str(race.expected_table_config_hash))
         return _fake_output(strategies)
 
@@ -308,16 +368,21 @@ def test_holdout_strategy_enforces_table_config_hash(monkeypatch) -> None:
         phi=0.06,
         n_rollouts=2,
         key=jax.random.key(0),
-        boot_indices=np.vstack([np.zeros(30, dtype=np.int64), np.arange(30, dtype=np.int64)]),
+        boot_indices=np.vstack([np.zeros(30, dtype=np.int64), np.arange(1, 31, dtype=np.int64) % 30]),
     )
     assert len(recorded_hashes) == 8
     assert all(tbl_h is not None and tbl_h == exp_h for tbl_h, exp_h in recorded_hashes)
     assert len({exp_h for _, exp_h in recorded_hashes[:4]}) == 4
     assert len({exp_h for _, exp_h in recorded_hashes[6:]}) == 2
     assert recorded_hashes[6][1] != recorded_hashes[1][1]
+    assert len(recorded_np_hashes) == 5
+    assert all(tbl_h is not None and tbl_h == exp_h for tbl_h, exp_h in recorded_np_hashes)
+    assert recorded_np_hashes[0][1] != recorded_hashes[1][1]
+    assert len({exp_h for _, exp_h in recorded_np_hashes[3:]}) == 2
     assert result["event_id"] == "2025_austin"
 
 
+@pytest.mark.skipif(not _POSTHOC_DIAG_PRESENT, reason="local posthoc diagnostics JSON unavailable")
 def test_posthoc_diagnostics_zero_raw_rows_and_schema() -> None:
     diag_path = REPO_ROOT / "data/reviews/paper_posthoc_diagnostics_20261204/diagnostics.json"
     diag = json.loads(diag_path.read_text(encoding="utf-8"))
@@ -360,6 +425,10 @@ def test_posthoc_diagnostics_zero_raw_rows_and_schema() -> None:
         assert raw_col not in diag_text, f"raw F1 column leaked into diagnostics.json: {raw_col}"
 
 
+@pytest.mark.skipif(
+    bool(_MISSING_LOCAL_INPUTS),
+    reason=f"local excluded paper inputs unavailable: {', '.join(_MISSING_LOCAL_INPUTS)}",
+)
 def test_export_paper_artifacts_deterministic_in_tmp(tmp_path: Path) -> None:
     first = export_paper_artifacts(REPO_ROOT, tmp_path / "run1")
     second = export_paper_artifacts(REPO_ROOT, tmp_path / "run2")
@@ -534,6 +603,10 @@ def test_export_paper_artifacts_deterministic_in_tmp(tmp_path: Path) -> None:
     assert "observed-stop-conditioned sensitivity check" in tables_text
 
 
+@pytest.mark.skipif(
+    bool(_MISSING_LOCAL_INPUTS),
+    reason=f"local excluded paper inputs unavailable: {', '.join(_MISSING_LOCAL_INPUTS)}",
+)
 def test_build_paper_figures_writes_factorial_figure_and_provenance(tmp_path: Path) -> None:
     import importlib.util
 
@@ -543,8 +616,12 @@ def test_build_paper_figures_writes_factorial_figure_and_provenance(tmp_path: Pa
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    manifest = mod.build_paper_figures(REPO_ROOT, tmp_path)
+    out1 = tmp_path / "run1"
+    out2 = tmp_path / "run2"
+    manifest = mod.build_paper_figures(REPO_ROOT, out1)
+    manifest2 = mod.build_paper_figures(REPO_ROOT, out2)
     assert manifest["design_reference"]["commit"] == "daa2833f03878454cb9b6ad3f9ecb68acad36ade"
+    assert manifest["figures"] == manifest2["figures"]
     for stem in (
         "fig_overview_pipeline",
         "fig1_s1_identifiability",
@@ -554,9 +631,10 @@ def test_build_paper_figures_writes_factorial_figure_and_provenance(tmp_path: Pa
     ):
         assert stem in manifest["figures"]
         for ext in ("pdf", "png", "svg"):
-            fig_file = tmp_path / f"{stem}.{ext}"
+            fig_file = out1 / f"{stem}.{ext}"
             assert fig_file.is_file() and fig_file.stat().st_size > 0
-    overview_svg = (tmp_path / "fig_overview_pipeline.svg").read_text(encoding="utf-8")
+            assert fig_file.read_bytes() == (out2 / f"{stem}.{ext}").read_bytes()
+    overview_svg = (out1 / "fig_overview_pipeline.svg").read_text(encoding="utf-8")
     assert "M2-unit vs B0-unit" in overview_svg
     assert "M2-scaled" in overview_svg
     for forbidden in ("R2_unit", "R2_h2", "B0_unit", "B0_h2", "M2_v1", "Stage 2", "Route A"):
@@ -569,21 +647,74 @@ def test_build_paper_figures_writes_factorial_figure_and_provenance(tmp_path: Pa
     assert "Obs. maj. HARD: 93.1%" in overview_svg
     assert "Dev: 6-fold CV" in overview_svg
     assert "Det." in overview_svg
-    fig1_svg = (tmp_path / "fig1_s1_identifiability.svg").read_text(encoding="utf-8")
+    fig1_svg = (out1 / "fig1_s1_identifiability.svg").read_text(encoding="utf-8")
     assert "Forecast horizon H (laps)" in fig1_svg
-    fig3_svg = (tmp_path / "fig3_stage2_loco_pooled.svg").read_text(encoding="utf-8")
+    fig3_svg = (out1 / "fig3_stage2_loco_pooled.svg").read_text(encoding="utf-8")
     assert "Ex-F4" in fig3_svg
     assert "Hier. M2" in fig3_svg
     assert "Hier. ODE" not in fig3_svg
     assert "H=5 RMSE reduction" in fig3_svg
-    svg_text = (tmp_path / "fig4_route_a_factorial.svg").read_text(encoding="utf-8")
+    svg_text = (out1 / "fig4_route_a_factorial.svg").read_text(encoding="utf-8")
     assert "86.2%" in svg_text
     assert "10.00" in svg_text
     assert "Obs. maj. HARD: 93.1%" in svg_text
 
 
+def test_derive_table_variant_and_build_receipt_git_unknown(tmp_path: Path, monkeypatch) -> None:
+    import importlib.util
+    import subprocess
+
+    from apexpinn.sim.tables import derive_table_variant, make_linear_tables
+
+    base = make_linear_tables([0.04, 0.055, 0.07], offsets_s=[0.0, -0.3, -0.6], max_laps=20)
+    mean_v = derive_table_variant(
+        base,
+        variant="point_mean",
+        values_s=base.values_s.mean(axis=0, keepdims=True) * 1.1,
+        member_noise_s=np.zeros(1, dtype=np.float64),
+    )
+    assert mean_v.table_config_hash is not None
+    assert mean_v.table_config_hash != base.table_config_hash
+    assert mean_v.metadata["table_config_hash"] == mean_v.table_config_hash
+    assert mean_v.metadata["variant"] == "point_mean"
+    with pytest.raises(ValueError, match="table_config_hash"):
+        mean_v.verify_table_config_hash(str(base.table_config_hash))
+
+    paper_dir = tmp_path / "paper"
+    (paper_dir / "sections").mkdir(parents=True)
+    (paper_dir / "main.tex").write_text("\\documentclass{article}\n", encoding="utf-8")
+    (paper_dir / "main.log").write_text("Output written on main.pdf\n", encoding="utf-8")
+    (paper_dir / "main.blg").write_text("You've used 1 entry\n", encoding="utf-8")
+    (paper_dir / "main.pdf").write_bytes(b"%PDF-1.5\n")
+    (paper_dir / "main.synctex.gz").write_bytes(b"synctex")
+
+    script_path = REPO_ROOT / "scripts/build_paper.py"
+    spec = importlib.util.spec_from_file_location("build_paper_test", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def _fake_run(cmd, cwd=None, capture_output=False, text=False, timeout=None, check=False):
+        del cwd, capture_output, text, timeout, check
+        if cmd[:2] == ["pdflatex", "--version"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="MiKTeX-pdfTeX 4.0\n", stderr="")
+        if cmd[:2] == ["git", "rev-parse"]:
+            return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="not a git repo")
+        if cmd[:2] == ["git", "status"]:
+            return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="not a git repo")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run)
+    receipt = mod.build_paper(paper_dir)
+    assert receipt["source_git_commit"] == "unknown"
+    assert receipt["source_git_status_known"] is False
+    assert receipt["source_git_dirty"] is None
+    assert "paper/main.tex" in receipt["paper_inputs_sha256"]
+    assert len(str(receipt["paper_inputs_digest"])) == 64
+
+
 def test_zero_unicode_em_dash_in_release_and_paper_sources() -> None:
-    targets = [
+    tracked_targets = [
         REPO_ROOT / "CITATION.cff",
         REPO_ROOT / "README.md",
         REPO_ROOT / "configs/release_manifest_v1.yaml",
@@ -599,12 +730,22 @@ def test_zero_unicode_em_dash_in_release_and_paper_sources() -> None:
         REPO_ROOT / "src/apexpinn/sim/tables.py",
         REPO_ROOT / "scripts/make_paper_figures.py",
         REPO_ROOT / "tests/test_paper_pipeline.py",
+    ]
+    local_section_paths = (
+        sorted((REPO_ROOT / "paper/sections").glob("*.tex"))
+        if (REPO_ROOT / "paper/sections").is_dir()
+        else []
+    )
+    local_paper_targets = [
         REPO_ROOT / "paper/extra_pkgs.tex",
         REPO_ROOT / "paper/main.tex",
         REPO_ROOT / "paper/appendix.tex",
         REPO_ROOT / "paper/references.bib",
-        *sorted((REPO_ROOT / "paper/sections").glob("*.tex")),
+        *local_section_paths,
     ]
-    for path in targets:
-        text = path.read_text(encoding="utf-8")
-        assert "\u2014" not in text, f"Unicode em dash found in {path}"
+    for path in tracked_targets:
+        assert path.is_file(), f"missing tracked target: {path}"
+        assert "\u2014" not in path.read_text(encoding="utf-8"), f"Unicode em dash found in {path}"
+    for path in local_paper_targets:
+        if path.is_file():
+            assert "\u2014" not in path.read_text(encoding="utf-8"), f"Unicode em dash found in {path}"

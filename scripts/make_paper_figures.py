@@ -46,6 +46,7 @@ def _configure_style() -> None:
             "pdf.fonttype": 42,
             "ps.fonttype": 42,
             "svg.fonttype": "none",
+            "svg.hashsalt": "apexpinn-paper-figures-v1",
         }
     )
 
@@ -54,9 +55,9 @@ def _save_dual(fig: plt.Figure, out_dir: Path, stem: str) -> dict[str, str]:
     pdf_path = out_dir / f"{stem}.pdf"
     png_path = out_dir / f"{stem}.png"
     svg_path = out_dir / f"{stem}.svg"
-    fig.savefig(pdf_path, bbox_inches="tight", pad_inches=0.04)
+    fig.savefig(pdf_path, bbox_inches="tight", pad_inches=0.04, metadata={"CreationDate": None})
     fig.savefig(png_path, dpi=300, bbox_inches="tight", pad_inches=0.04)
-    fig.savefig(svg_path, bbox_inches="tight", pad_inches=0.04)
+    fig.savefig(svg_path, bbox_inches="tight", pad_inches=0.04, metadata={"Date": None})
     plt.close(fig)
     return {
         "pdf": digest(pdf_path),

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -427,6 +428,7 @@ def build_race_tables_from_m2(
             "monotone_project": bool(monotone_project),
             "severity_scale": scale,
             "compound_offsets_s": offsets,
+            "table_config_hash": table_config_hash,
         },
     )
 
@@ -490,5 +492,58 @@ def build_race_tables_from_b0(
             "monotone_project": bool(monotone_project),
             "severity_scale": scale,
             "compound_offsets_s": offsets,
+            "table_config_hash": table_config_hash,
         },
+    )
+
+
+def derive_table_variant(
+    tables: DegTables,
+    *,
+    variant: str,
+    values_s: np.ndarray | None = None,
+    member_noise_s: np.ndarray | None = None,
+    compound_offsets_s: Sequence[float] | None = None,
+    zero_anchored: bool | None = None,
+    extra_metadata: Mapping[str, Any] | None = None,
+) -> DegTables:
+    """Return a derived DegTables variant with recalculated table_config_hash and metadata."""
+    new_vals = np.asarray(tables.values_s if values_s is None else values_s, dtype=np.float64)
+    new_noise = np.asarray(
+        tables.member_noise_s if member_noise_s is None else member_noise_s, dtype=np.float64
+    )
+    new_offsets = (
+        tables.compound_offsets_s
+        if compound_offsets_s is None
+        else tuple(float(x) for x in compound_offsets_s)
+    )
+    new_zero = tables.zero_anchored if zero_anchored is None else bool(zero_anchored)
+    payload: dict[str, Any] = {
+        "parent_table_config_hash": tables.table_config_hash,
+        "model_hash": str(tables.model_hash),
+        "variant": str(variant),
+        "values_shape": list(new_vals.shape),
+        "values_sha256": hashlib.sha256(np.ascontiguousarray(new_vals).tobytes()).hexdigest(),
+        "noise_shape": list(new_noise.shape),
+        "noise_sha256": hashlib.sha256(np.ascontiguousarray(new_noise).tobytes()).hexdigest(),
+        "compound_offsets_s": list(new_offsets),
+        "zero_anchored": new_zero,
+    }
+    if extra_metadata:
+        payload["extra_metadata"] = dict(extra_metadata)
+    new_hash = identity(payload)
+    new_meta = dict(tables.metadata)
+    if extra_metadata:
+        new_meta.update(extra_metadata)
+    new_meta["variant"] = str(variant)
+    new_meta["parent_table_config_hash"] = tables.table_config_hash
+    new_meta["table_config_hash"] = new_hash
+    return replace(
+        tables,
+        values_s=new_vals,
+        member_noise_s=new_noise,
+        compound_offsets_s=new_offsets,
+        zero_anchored=new_zero,
+        metadata=new_meta,
+        table_config_hash=new_hash,
     )

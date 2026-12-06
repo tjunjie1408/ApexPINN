@@ -39,7 +39,7 @@ flowchart LR
 | Real B0-B3 benchmark | PASS | [Baseline evaluation](reports/eval_baselines.md) |
 | Development physics & Route A review | 6-fold `M2/mid`, pooled `m2_route_a/v1` (`HOLD_FOR_USER_REVIEW`), `P2 = R2` | [Consolidated evidence](reports/forecast_evidence_v1.md) |
 | Zero-fit `R2` freeze, `T16` simulator & `T18` 2025 holdout | Complete (CPU + WSL2 RTX 5060 benchmark; 2025 holdout `20/24` dry, zero fit); remote datacenter GPUs & `R2_unit` rank resampling `NOT RUN` | [Simulator benchmark](reports/benchmark.md), [2025 holdout](reports/holdout_2025.md) |
-| GitHub and Hugging Face release | Local manifest & allowlist verified (`paper/` excluded from branch history pending preprint DOI; `docs/publication.md` serves as the Scientific-to-Implementation Mapping Layer); zero push/upload | [Publication plan & Mapping Layer](docs/publication.md) |
+| GitHub and Hugging Face release | Local manifest & allowlist verified (`paper/` excluded from `.git/info/exclude` and `github_code.allowed_paths` pending preprint DOI; `docs/publication.md` serves as the Scientific-to-Implementation Mapping Layer); zero push/upload | [Publication plan & Mapping Layer](docs/publication.md) |
 
 ![Partial F1-F3 forecast comparison](reports/figures/review_20261107_v1/03_original_accuracy.png)
 

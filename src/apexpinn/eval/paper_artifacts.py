@@ -81,7 +81,39 @@ def validate_release_candidate_paths(
         allowed_rules = gh_allowed + hf_allowed
     exclude_opt = bool(hf_models.get("exclude_optimizer_resume_state", True))
     allow_raw_anywhere = bool(hf_data.get("allow_raw_f1_data_anywhere", False))
-    paper_ephemera_suffixes = (".aux", ".blg", ".bbl", ".fls", ".fdb_latexmk", ".synctex.gz")
+    forbidden_dir_names = {
+        _normalize_rel_path(f).rstrip("/").casefold()
+        for f in forbidden_private
+        if _normalize_rel_path(f).endswith("/")
+    }
+    forbidden_file_names = {
+        _normalize_rel_path(f).casefold()
+        for f in forbidden_private
+        if not _normalize_rel_path(f).endswith("/")
+    }
+    paper_ephemera_suffixes = (
+        ".aux",
+        ".blg",
+        ".bbl",
+        ".fls",
+        ".fdb_latexmk",
+        ".synctex.gz",
+        ".synctex(busy)",
+    )
+    tabular_cache_suffixes = (
+        ".csv",
+        ".csv.gz",
+        ".tsv",
+        ".tsv.gz",
+        ".npz",
+        ".npy",
+        ".feather",
+        ".arrow",
+        ".pkl",
+        ".pickle",
+        ".h5",
+        ".hdf5",
+    )
 
     violations: list[str] = []
     for raw_item in paths:
@@ -95,43 +127,69 @@ def validate_release_candidate_paths(
         if ".." in posix.parts:
             violations.append(f"path traversal not allowed: {norm}")
             continue
-        if any(name_lower.endswith(suf) for suf in (".pem", ".env", ".key")) or ".aws" in parts_lower:
+        if (
+            ".aws" in parts_lower
+            or ".ssh" in parts_lower
+            or name_lower == ".env"
+            or name_lower.startswith(".env.")
+            or name_lower.endswith(".env")
+            or ".env." in name_lower
+            or any(name_lower.endswith(suf) for suf in (".pem", ".key", ".p12", ".pfx", ".tfvars"))
+            or name_lower == "terraform.tfstate"
+            or name_lower.endswith(".tfstate")
+            or ".tfstate." in name_lower
+        ):
             violations.append(f"secret/credential artifact forbidden: {norm}")
+            continue
+        if ".ipynb_checkpoints" in parts_lower:
+            violations.append(f"notebook checkpoint artifact forbidden in {target} releases: {norm}")
             continue
         if not allow_raw_anywhere and any(
             norm.casefold().startswith(prefix.casefold()) for prefix in forbidden_prefixes
         ):
             violations.append(f"raw F1 timing/telemetry path forbidden in {target} releases: {norm}")
             continue
-        if name_lower.endswith(".parquet"):
+        if name_lower.endswith(".parquet") or ".parquet." in name_lower:
             violations.append(f"row-level or tabular parquet artifact forbidden in {target} releases: {norm}")
             continue
-        if name_lower.endswith(".jsonl"):
+        if name_lower.endswith((".jsonl", ".jsonl.gz", ".ndjson", ".ndjson.gz")):
             violations.append(f"row-level JSONL export forbidden in {target} releases: {norm}")
             continue
         if name_lower == "study.json":
             violations.append(f"row-level baseline forecast dump forbidden in {target} releases: {norm}")
             continue
-        if name_lower.endswith(".csv") and any(
-            tok in name_lower for tok in ("raw", "f1", "telemetry", "lap")
-        ):
-            violations.append(f"row-level CSV export forbidden in {target} releases: {norm}")
+        if name_lower.endswith(tabular_cache_suffixes):
+            violations.append(f"tabular/array/checkpoint data export forbidden in {target} releases: {norm}")
             continue
         if any(part.startswith(("colab_", "mcp_")) for part in parts_lower[:-1]):
             violations.append(
                 f"workstation Colab/MCP receipt directory forbidden in {target} releases: {norm}"
             )
             continue
-        if name_lower == "build_receipt.json" or norm.casefold() == "paper/main.pdf":
+        is_paper = bool(parts_lower) and parts_lower[0] == "paper"
+        is_paper_figure_pdf = (
+            len(parts_lower) >= 3 and parts_lower[:2] == ["paper", "figures"] and name_lower.endswith(".pdf")
+        )
+        if name_lower == "build_receipt.json" or (
+            is_paper and name_lower.endswith(".pdf") and not is_paper_figure_pdf
+        ):
             violations.append(f"local build artifact forbidden in {target} releases: {norm}")
             continue
         if name_lower.endswith(paper_ephemera_suffixes) or (
-            "paper" in parts_lower and name_lower.endswith((".log", ".out", ".toc"))
+            "paper" in parts_lower
+            and name_lower.endswith((".log", ".out", ".toc", ".lof", ".lot", ".nav", ".snm", ".vrb"))
         ):
             violations.append(f"LaTeX build ephemera forbidden in {target} releases: {norm}")
             continue
-        if any(_matches_allowlist_rule(norm, f) for f in forbidden_private):
+        if (
+            any(_matches_allowlist_rule(norm, f) for f in forbidden_private)
+            or name_lower in forbidden_file_names
+            or any(part in forbidden_dir_names for part in parts_lower[:-1])
+        ):
             violations.append(f"local private/excluded path forbidden: {norm}")
+            continue
+        if target == "github_code" and is_paper:
+            violations.append(f"local excluded paper path forbidden in github_code release: {norm}")
             continue
         if exclude_opt and (
             any("opt_state" in part for part in parts_lower)
@@ -427,6 +485,9 @@ def collect_paper_metrics(repo_root: Path) -> dict[str, Any]:
         },
         "route_a": {
             "wall_time_s": float(ra_sum["wall_time_s"]),
+            "n_rollouts": int(ra["conditions"]["n_rollouts"]),
+            "seed": int(ra["conditions"]["seed"]),
+            "event_bootstrap_draws": int(ra["conditions"]["event_bootstrap_draws"]),
             "primary_events": int(ra_sum["primary_clean_events"]),
             "primary_b0_paired_events": int(ra_sum["primary_b0_paired_events"]),
             "secondary_events": int(ra_sum["secondary_events"]),
@@ -2273,6 +2334,14 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
         _ra_row("2024 matched M2 (2023 severity)", h2["global_m2_h2_sev_emp_pava_mean"], None),
     ]
 
+    cm_dev29 = sa_dev29["global_m2_emp_pava_mean"]["confusion"]
+    dev29_n = int(cm_dev29["c11"] + cm_dev29["c12"] + cm_dev29["c21"] + cm_dev29["c22"])
+    dev29_actual_1s = int(cm_dev29["c11"] + cm_dev29["c12"])
+    dev29_actual_2s = int(cm_dev29["c21"] + cm_dev29["c22"])
+    dev28_n = int(ra["primary_b0_paired_events"])
+    h2_2024_n = int(h2["global_m2_emp_pava_mean"]["n_events"])
+    h2_2024_rec = sa["dev_h2_2024_primary_two_stop_recall"]
+
     parts = [
         "% Auto-generated by scripts/export_paper_artifacts.py. Do not edit by hand.",
         "",
@@ -2302,9 +2371,11 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
         "\\begin{table}[t]",
         "  \\centering",
         (
-            "  \\caption{Zero-training global and local-window strategy evaluation (256 rollouts, seed 0) on "
-            "clean primary dry development races ($N=29$: 15 actual 1-stop, 14 actual 2-stop; observed "
-            f"teams use \\texttt{{HARD}} in {oh_dev['majority_hard_races_n']}/29 = "
+            f"  \\caption{{Zero-training global and local-window strategy evaluation "
+            f"({ra['n_rollouts']} rollouts, seed {ra['seed']}) on "
+            f"clean primary dry development races ($N={dev29_n}$: {dev29_actual_1s} actual 1-stop, "
+            f"{dev29_actual_2s} actual 2-stop; observed "
+            f"teams use \\texttt{{HARD}} in {oh_dev['majority_hard_races_n']}/{dev29_n} = "
             f"{oh_dev['majority_hard_races_rate'] * 100.0:.1f}\\% majority-\\texttt{{HARD}} races, driver "
             f"mean {oh_dev['driver_hard_rate_mean'] * 100.0:.1f}\\%, median "
             f"{oh_dev['driver_hard_rate_median'] * 100.0:.1f}\\%) and 2024 matched known-circuit "
@@ -2313,11 +2384,13 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
             "The local arm is an "
             "observed-stop-conditioned sensitivity check. It centers windows on observed stops, builds "
             "two-stop windows differently for observed one- and two-stop outcomes, and uses 4-lap "
-            "spacing for two stops (global: 5 laps). Matched $N=28$ rows exclude "
+            f"spacing for two stops (global: 5 laps). Matched $N={dev28_n}$ rows exclude "
             "\\texttt{2024\\_melbourne} where \\texttt{B0} lacks a nominated-compound slope. Two-stop recall "
             "(2S Rec.) and Cohen's $\\kappa_{\\mathrm{C}}$ use $\\{1,2\\}$-stop primary cohorts. "
-            "The $N=17$ matched 2024 rows include two secondary 3-stop races (-- denotes a mixed "
-            "denominator). Primary 2024 2-stop recall rises from 28.6\\% to 42.9\\% with severity scaling.}"
+            f"The $N={h2_2024_n}$ matched 2024 rows include two secondary 3-stop races (-- denotes a mixed "
+            "denominator). Primary 2024 2-stop recall rises from "
+            f"{h2_2024_rec['base_two_stop_recall'] * 100.0:.1f}\\% to "
+            f"{h2_2024_rec['h2_two_stop_recall'] * 100.0:.1f}\\% with severity scaling.}}"
         ),
         "  \\label{tab:route_a_strategy}",
         "  \\scriptsize",
@@ -2619,11 +2692,25 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
             f"{c6h['B0_unit']['rmse']:.3f} & {_fmt_paired_ci(c6p)} \\\\"
         )
 
+    h25_elig = h25["eligibility_summary"]
+    n_elig_dry = int(h25_elig["n_eligible_dry"])
+    n_conf = int(h25_elig["n_configured"])
+    n_c6_elig = len(h25_elig["eligible_c6_events"])
+    cm_25_16 = sa_25_16["r2_unit_mean"]["confusion"]
+    n25_16 = int(sa_25_16["r2_unit_mean"]["n_events"])
+    act25_1s = int(cm_25_16["c11"] + cm_25_16["c12"])
+    act25_2s = int(cm_25_16["c21"] + cm_25_16["c22"])
+    n25_clean = int(sa_25_13["r2_unit_mean"]["n_events"])
+    n25_c6 = int(sa_25_3["r2_unit_mean"]["n_events"])
+    n25_ex = int(sa_25_15["r2_unit_mean"]["n_events"])
+    ex_2s = int(sa_25_15["r2_unit_mean"]["confusion"]["c21"] + sa_25_15["r2_unit_mean"]["confusion"]["c22"])
+    n_h25_rollouts = int(sa["holdout_2025_r2_h2_mean_vs_p90_gaps"]["n_rollouts"])
+
     h25_st_rows: list[str] = []
     strat_groups = [
-        ("Primary ($N=16$)", h25["strategy_primary"]["all_arms"], sa_25_16),
-        ("Clean 1/2-stop ($N=13$)", h25["strategy_primary"]["primary_clean_arms"], sa_25_13),
-        ("C6$\\rightarrow$C5 sens.\\ ($N=3$)", h25["strategy_c6"]["all_arms"], sa_25_3),
+        (f"Primary ($N={n25_16}$)", h25["strategy_primary"]["all_arms"], sa_25_16),
+        (f"Clean 1/2-stop ($N={n25_clean}$)", h25["strategy_primary"]["primary_clean_arms"], sa_25_13),
+        (f"C6$\\rightarrow$C5 sens.\\ ($N={n25_c6}$)", h25["strategy_c6"]["all_arms"], sa_25_3),
     ]
     arm_labels = (
         ("r2_unit_mean", "\\texttt{M2-unit} (mean)"),
@@ -2646,6 +2733,11 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
         if g_idx + 1 < len(strat_groups):
             h25_st_rows.append("    \\midrule")
 
+    ex_r2u_rec = sa_25_15["r2_unit_mean"]["confusion"]["recall_2stop"] * 100.0
+    ex_r2h_rec = sa_25_15["r2_h2_mean"]["confusion"]["recall_2stop"] * 100.0
+    ex_b0u_rec = sa_25_15["b0_unit_mean"]["confusion"]["recall_2stop"] * 100.0
+    ex_b0h_rec = sa_25_15["b0_h2_mean"]["confusion"]["recall_2stop"] * 100.0
+    h25_pre_short = h25["pre_holdout_git_commit"][:8]
     parts.extend(
         [
             "\\newcommand{\\ApexTableBenchmarkTSixteen}{%",
@@ -2687,24 +2779,28 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
             "  \\centering",
             (
                 "  \\caption{One-shot 2025 temporal holdout (pre-holdout commit "
-                f"\\texttt{{{h25['pre_holdout_git_commit'][:8]}}}, 20 eligible dry events of 24). "
+                f"\\texttt{{{h25_pre_short}}}, {n_elig_dry} eligible dry events of {n_conf}). "
                 "Top: conditional rolling forecasts (RMSE in s); primary C1--C5 excludes C6 stints "
-                "across all 20 dry events, while non-C6 events exclude the 4 C6-nominated races "
-                "(2-race subsets omit invalid bootstrap CIs). "
-                "Bottom: retrospective single-car strategy evaluation (256 rollouts); primary strategy "
-                "excludes the 4 C6-nominated events ($N=16$: 10 actual 1-stop, 6 actual 2-stop), and "
-                "C6$\\rightarrow$C5 strategy excludes \\texttt{2025\\_montreal} for unsupported "
-                "2023--2024 pit loss ($N=3$). Actual stop count and first-stop lap take the modal count "
-                "and rounded median first stop of clean green 1/2-stop finishers (falling back to all "
-                "finishers with stops when $<3$ clean finishers exist); the clean subset ($N=13$) requires "
-                "supported pit loss, median stops in $[1,2]$, and $\\ge 5$ clean 1/2-stop finishers. "
+                f"across all {n_elig_dry} dry events, while non-C6 events exclude the {n_c6_elig} "
+                "C6-nominated races (2-race subsets omit invalid bootstrap CIs). "
+                "Bottom: retrospective single-car strategy evaluation "
+                f"({n_h25_rollouts} rollouts); primary strategy excludes the {n_c6_elig} "
+                f"C6-nominated events ($N={n25_16}$: {act25_1s} actual 1-stop, "
+                f"{act25_2s} actual 2-stop), and C6$\\rightarrow$C5 strategy excludes "
+                "\\texttt{2025\\_montreal} for unsupported "
+                f"2023--2024 pit loss ($N={n25_c6}$). Actual stop count and first-stop lap take "
+                "the modal count and rounded median first stop of clean green 1/2-stop finishers "
+                f"(falling back to all finishers with stops when $<3$ clean finishers exist); "
+                f"the clean subset ($N={n25_clean}$) requires supported pit loss, median stops in "
+                "$[1,2]$, and $\\ge 5$ clean 1/2-stop finishers. "
                 "2S Rec.\\ and $\\kappa_{\\mathrm{C}}$ report 2-stop recall and "
-                "Cohen's $\\kappa_{\\mathrm{C}}$ against modal actual stops. Because the candidate grid "
-                "omits event-specific tyre-set caps (25-lap max at \\texttt{2025\\_lusail}) and "
-                "mandatory 2-stop rules "
-                "(\\texttt{2025\\_monaco}), ex-Lusail ($N=15$, 5 regular 2-stop races) 2S recall is 60.0\\% "
-                "(\\texttt{M2-unit}), 80.0\\% (\\texttt{M2-scaled}), 0.0\\% (\\texttt{B0-unit}), and "
-                "20.0\\% (\\texttt{B0-scaled}).}"
+                "Cohen's $\\kappa_{\\mathrm{C}}$ against modal actual stops. Because the candidate "
+                "grid omits event-specific tyre-set caps (25-lap max at \\texttt{2025\\_lusail}) "
+                f"and mandatory 2-stop rules (\\texttt{{2025\\_monaco}}), ex-Lusail ($N={n25_ex}$, "
+                f"{ex_2s} regular 2-stop races) 2S recall is {ex_r2u_rec:.1f}\\% "
+                f"(\\texttt{{M2-unit}}), {ex_r2h_rec:.1f}\\% (\\texttt{{M2-scaled}}), "
+                f"{ex_b0u_rec:.1f}\\% (\\texttt{{B0-unit}}), and "
+                f"{ex_b0h_rec:.1f}\\% (\\texttt{{B0-scaled}}).}}"
             ),
             "  \\label{tab:holdout_2025}",
             "  \\scriptsize",
@@ -2724,8 +2820,8 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
             "    \\bottomrule",
             "  \\end{tabular*}",
             (
-                "  \\vspace{6pt}\\noindent{\\scriptsize\\textbf{(b) Retrospective single-car strategy "
-                "(256 rollouts)}}\\par\\vspace{2pt}"
+                f"  \\vspace{{6pt}}\\noindent{{\\scriptsize\\textbf{{(b) Retrospective single-car "
+                f"strategy ({n_h25_rollouts} rollouts)}}}}\\par\\vspace{{2pt}}"
             ),
             "  \\scriptsize",
             "  \\setlength{\\tabcolsep}{1.6pt}",
