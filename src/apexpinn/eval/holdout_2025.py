@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from apexpinn.cloud.artifacts import digest, write_json
+from apexpinn.cloud.artifacts import digest, identity, write_json
 from apexpinn.contracts import Decisions, SimulationOutput, load_decisions
 from apexpinn.data import manifest as mf
 from apexpinn.data.extract import BRONZE_FILES
@@ -1088,6 +1088,16 @@ def _evaluate_strategy_event(
         severity_scale=sev_scale,
     )
 
+    assert r2_unit is not None and r2_h2 is not None and b0_unit is not None and b0_h2 is not None
+    for label, tbl in (("r2_unit", r2_unit), ("r2_h2", r2_h2), ("b0_unit", b0_unit), ("b0_h2", b0_h2)):
+        if not isinstance(tbl.table_config_hash, str) or not tbl.table_config_hash:
+            raise ValueError(f"missing table_config_hash on {label} for {ev.event_id}")
+    if abs(sev_scale - 1.0) > 1e-12:
+        if r2_unit.table_config_hash == r2_h2.table_config_hash:
+            raise ValueError(f"expected distinct r2_unit vs r2_h2 table_config_hash on {ev.event_id}")
+        if b0_unit.table_config_hash == b0_h2.table_config_hash:
+            raise ValueError(f"expected distinct b0_unit vs b0_h2 table_config_hash on {ev.event_id}")
+
     arms: dict[str, Any] = {}
     outputs: dict[str, SimulationOutput] = {}
     for arm_prefix, tables, expected_hash in (
@@ -1100,7 +1110,11 @@ def _evaluate_strategy_event(
         out = simulate(
             tables,
             batch,
-            replace(race, expected_model_hash=expected_hash),
+            replace(
+                race,
+                expected_model_hash=expected_hash,
+                expected_table_config_hash=tables.table_config_hash,
+            ),
             n_rollouts=n_rollouts,
             key=key,
         )
@@ -1121,10 +1135,19 @@ def _evaluate_strategy_event(
     # H4 rank stability on R2_h2 (the prospective H2-calibrated R2 table) vs deterministic point rollout.
     h2_out = outputs["r2_h2"]
     h2_p90_rank = _rank_by_metric(h2_out.p90_s)
+    point_hash = identity({"parent_table_config_hash": r2_h2.table_config_hash, "variant": "point_mean"})
     point_tables = replace(
-        r2_h2, values_s=r2_h2.values_s.mean(axis=0, keepdims=True), member_noise_s=np.zeros(1)
+        r2_h2,
+        values_s=r2_h2.values_s.mean(axis=0, keepdims=True),
+        member_noise_s=np.zeros(1),
+        table_config_hash=point_hash,
     )
-    point_race = replace(race, use_lap_noise=False, deterministic_pit_loss=True)
+    point_race = replace(
+        race,
+        use_lap_noise=False,
+        deterministic_pit_loss=True,
+        expected_table_config_hash=point_hash,
+    )
     point_rank = simulate_numpy(point_tables, batch, point_race).rank
 
     half_iqr = 0.5 * float(pit.iqr_s)
@@ -1140,7 +1163,12 @@ def _evaluate_strategy_event(
         sh_out = simulate(
             r2_h2,
             batch,
-            replace(race, pit_loss_shift_s=shift, expected_model_hash=r2_h2.model_hash),
+            replace(
+                race,
+                pit_loss_shift_s=shift,
+                expected_model_hash=r2_h2.model_hash,
+                expected_table_config_hash=r2_h2.table_config_hash,
+            ),
             n_rollouts=n_rollouts,
             key=key,
         )
@@ -1152,18 +1180,34 @@ def _evaluate_strategy_event(
         h4_samples["global_pit_shift_r2_point_mean"].append(_kendall_tau(point_rank, pt_sh.rank))
 
     for draw in boot_indices:
-        ens = replace(r2_h2, values_s=r2_h2.values_s[draw], member_noise_s=r2_h2.member_noise_s[draw])
+        draw_list = [int(idx) for idx in draw]
+        ens_hash = identity(
+            {"parent_table_config_hash": r2_h2.table_config_hash, "bootstrap_draw": draw_list}
+        )
+        ens = replace(
+            r2_h2,
+            values_s=r2_h2.values_s[draw],
+            member_noise_s=r2_h2.member_noise_s[draw],
+            table_config_hash=ens_hash,
+        )
         b_out = simulate(
             ens,
             batch,
-            replace(race, expected_model_hash=r2_h2.model_hash),
+            replace(
+                race,
+                expected_model_hash=r2_h2.model_hash,
+                expected_table_config_hash=ens_hash,
+            ),
             n_rollouts=n_rollouts,
             key=key,
         )
         h4_samples["global_boot_r2_ens30_mean"].append(_kendall_tau(h2_out.rank, b_out.rank))
         h4_samples["global_boot_r2_ens30_p90"].append(_kendall_tau(h2_p90_rank, _rank_by_metric(b_out.p90_s)))
-        single = replace(point_tables, values_s=r2_h2.values_s[draw[:1]])
-        s_out = simulate_numpy(single, batch, point_race)
+        single_hash = identity(
+            {"parent_table_config_hash": r2_h2.table_config_hash, "single_draw": draw_list[0]}
+        )
+        single = replace(point_tables, values_s=r2_h2.values_s[draw[:1]], table_config_hash=single_hash)
+        s_out = simulate_numpy(single, batch, replace(point_race, expected_table_config_hash=single_hash))
         h4_samples["global_boot_r2_single1_point"].append(_kendall_tau(point_rank, s_out.rank))
 
     h4 = {k: float(np.mean(vals)) for k, vals in h4_samples.items()}

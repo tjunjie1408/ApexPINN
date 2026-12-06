@@ -583,22 +583,18 @@ def _resolve_severity_scale(bundle: LoadedR2Bundle, circuit_id: str | None, seve
     return float(bundle.calibration_bundle.get("unseen_circuit_severity_scale", 1.0))
 
 
-def build_r2_race_tables(
+def extract_r2_raw_race_values(
     bundle: LoadedR2Bundle,
     *,
     event_id: str,
     allocation: Mapping[str, str],
     race_length: int,
     mode: str = PRIMARY_STRATUM,
-    severity_arm: str = "h2_causal_2023_2024",
     raw_energy_index: float | None = None,
-    noise_mode: str = "calibrated_h5",
-) -> DegTables | None:
-    """Build 30-member [30, 3, L] R2 strategy tables for one event under a declared C6 stratum."""
+) -> tuple[np.ndarray, Any, tuple[str, ...], float, dict[str, float]] | None:
+    """Evaluate uncalibrated pre-PAVA [30, 3, L] R2 shapes for one event."""
     if mode not in VALID_MODES:
         raise ValueError(f"mode must be one of {VALID_MODES}, got {mode!r}")
-    if noise_mode not in ("calibrated_h5", "zero"):
-        raise ValueError(f"unsupported noise_mode {noise_mode!r}")
     resolved_alloc = resolve_allocation_for_strategy(event_id, allocation, mode=mode)
     if resolved_alloc is None:
         return None
@@ -643,7 +639,35 @@ def build_r2_race_tables(
         )
         fold_blocks.append(fold_shapes)
 
-    raw_values = np.concatenate(fold_blocks, axis=0)
+    return np.concatenate(fold_blocks, axis=0), resolved_alloc, c_names, raw_q, q_by_fold
+
+
+def build_r2_race_tables(
+    bundle: LoadedR2Bundle,
+    *,
+    event_id: str,
+    allocation: Mapping[str, str],
+    race_length: int,
+    mode: str = PRIMARY_STRATUM,
+    severity_arm: str = "h2_causal_2023_2024",
+    raw_energy_index: float | None = None,
+    noise_mode: str = "calibrated_h5",
+) -> DegTables | None:
+    """Build 30-member [30, 3, L] R2 strategy tables for one event under a declared C6 stratum."""
+    if noise_mode not in ("calibrated_h5", "zero"):
+        raise ValueError(f"unsupported noise_mode {noise_mode!r}")
+    extracted = extract_r2_raw_race_values(
+        bundle,
+        event_id=event_id,
+        allocation=allocation,
+        race_length=race_length,
+        mode=mode,
+        raw_energy_index=raw_energy_index,
+    )
+    if extracted is None:
+        return None
+    raw_values, resolved_alloc, c_names, raw_q, q_by_fold = extracted
+    circuit_id = str(event_id).split("_", 1)[1] if "_" in str(event_id) else None
     monotone_values = project_tables_monotone_pava(raw_values)
     sev_scale = _resolve_severity_scale(bundle, circuit_id, severity_arm)
     offsets = tuple(float(x) for x in bundle.calibration_bundle["empirical_offsets"]["offsets_hms_s"])
@@ -653,6 +677,24 @@ def build_r2_race_tables(
         if noise_mode == "calibrated_h5"
         else np.zeros(len(bundle.predictor.models), dtype=np.float64)
     )
+    table_config_hash = identity(
+        {
+            "bundle_model_hash": str(bundle.static_spec["model_hash"]),
+            "event_id": str(event_id),
+            "mode": str(mode),
+            "stratum": str(resolved_alloc.stratum),
+            "race_length": int(race_length),
+            "severity_arm": str(severity_arm),
+            "severity_scale": float(sev_scale),
+            "compound_names": list(c_names),
+            "compound_offsets_s": list(offsets),
+            "monotone_project": "pava",
+            "zero_anchor": bool(bundle.predictor.zero_anchor),
+            "noise_mode": str(noise_mode),
+            "raw_energy_index": float(raw_q),
+            "q_by_fold": q_by_fold,
+        }
+    )
     return DegTables(
         values_s=calibrated,
         member_noise_s=noise,
@@ -660,6 +702,7 @@ def build_r2_race_tables(
         compound_offsets_s=offsets,
         model_hash=str(bundle.static_spec["model_hash"]),
         zero_anchored=bool(bundle.predictor.zero_anchor),
+        table_config_hash=table_config_hash,
         metadata={
             "model": "R2",
             "predictor_id": bundle.static_spec["predictor_id"],
@@ -674,6 +717,7 @@ def build_r2_race_tables(
             "raw_energy_index": raw_q,
             "q_by_fold": q_by_fold,
             "monotone_project": True,
+            "table_config_hash": table_config_hash,
         },
     )
 

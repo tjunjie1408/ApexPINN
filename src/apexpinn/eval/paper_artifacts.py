@@ -24,6 +24,7 @@ INPUT_RELATIVE_PATHS = {
     "t16_benchmark": Path("data/reviews/benchmark_t16_20261202/benchmark.json"),
     "t16_benchmark_wsl_gpu": Path("data/reviews/benchmark_t16_wsl_gpu_20261203/benchmark.json"),
     "holdout_2025_review": Path("data/reviews/holdout_2025_r2_20261202/review.json"),
+    "posthoc_diagnostics": Path("data/reviews/paper_posthoc_diagnostics_20261204/diagnostics.json"),
     "release_manifest": DEFAULT_MANIFEST_PATH,
 }
 
@@ -43,21 +44,44 @@ def _normalize_rel_path(item: str | Path) -> str:
     return text.lstrip("/")
 
 
+def _matches_allowlist_rule(norm: str, rule: str) -> bool:
+    norm_cf = norm.casefold()
+    rule_cf = _normalize_rel_path(rule).casefold()
+    if not rule_cf:
+        return False
+    if rule_cf.endswith("/"):
+        return norm_cf.startswith(rule_cf)
+    return norm_cf == rule_cf
+
+
 def validate_release_candidate_paths(
     paths: Sequence[str | Path],
     manifest: Mapping[str, Any],
     *,
     target: str = "all",
 ) -> list[str]:
-    """Reject raw F1 timing data, private planning docs, secrets, or resume checkpoints."""
+    """Reject forbidden/raw/secret paths and enforce declared target release allowlists."""
+    if target not in ("all", "github_code", "huggingface_dataset"):
+        raise ValueError(
+            f"target must be one of ('all', 'github_code', 'huggingface_dataset'), got {target!r}"
+        )
     hf_data = manifest.get("huggingface_dataset", {})
     hf_models = manifest.get("huggingface_models", {})
     gh_code = manifest.get("github_code", {})
 
     forbidden_prefixes = tuple(_normalize_rel_path(p) for p in hf_data.get("forbidden_prefixes_anywhere", ()))
     forbidden_private = tuple(_normalize_rel_path(p) for p in gh_code.get("forbidden_paths", ()))
+    gh_allowed = tuple(_normalize_rel_path(p) for p in gh_code.get("allowed_paths", ()))
+    hf_allowed = tuple(_normalize_rel_path(p) for p in hf_data.get("allowed_artifact_prefixes", ()))
+    if target == "github_code":
+        allowed_rules = gh_allowed
+    elif target == "huggingface_dataset":
+        allowed_rules = hf_allowed
+    else:
+        allowed_rules = gh_allowed + hf_allowed
     exclude_opt = bool(hf_models.get("exclude_optimizer_resume_state", True))
     allow_raw_anywhere = bool(hf_data.get("allow_raw_f1_data_anywhere", False))
+    paper_ephemera_suffixes = (".aux", ".blg", ".bbl", ".fls", ".fdb_latexmk", ".synctex.gz")
 
     violations: list[str] = []
     for raw_item in paths:
@@ -79,21 +103,45 @@ def validate_release_candidate_paths(
         ):
             violations.append(f"raw F1 timing/telemetry path forbidden in {target} releases: {norm}")
             continue
-        if name_lower == "laps.parquet" or (
-            name_lower.endswith(".parquet") and any(tok in name_lower for tok in ("bronze", "silver", "gold"))
-        ):
-            violations.append(f"row-level F1 lap parquet forbidden in {target} releases: {norm}")
+        if name_lower.endswith(".parquet"):
+            violations.append(f"row-level or tabular parquet artifact forbidden in {target} releases: {norm}")
             continue
-        if any(
-            norm.casefold() == f.casefold() or norm.casefold().startswith(f.casefold().rstrip("/") + "/")
-            for f in forbidden_private
+        if name_lower.endswith(".jsonl"):
+            violations.append(f"row-level JSONL export forbidden in {target} releases: {norm}")
+            continue
+        if name_lower == "study.json":
+            violations.append(f"row-level baseline forecast dump forbidden in {target} releases: {norm}")
+            continue
+        if name_lower.endswith(".csv") and any(
+            tok in name_lower for tok in ("raw", "f1", "telemetry", "lap")
         ):
+            violations.append(f"row-level CSV export forbidden in {target} releases: {norm}")
+            continue
+        if any(part.startswith(("colab_", "mcp_")) for part in parts_lower[:-1]):
+            violations.append(
+                f"workstation Colab/MCP receipt directory forbidden in {target} releases: {norm}"
+            )
+            continue
+        if name_lower == "build_receipt.json" or norm.casefold() == "paper/main.pdf":
+            violations.append(f"local build artifact forbidden in {target} releases: {norm}")
+            continue
+        if name_lower.endswith(paper_ephemera_suffixes) or (
+            "paper" in parts_lower and name_lower.endswith((".log", ".out", ".toc"))
+        ):
+            violations.append(f"LaTeX build ephemera forbidden in {target} releases: {norm}")
+            continue
+        if any(_matches_allowlist_rule(norm, f) for f in forbidden_private):
             violations.append(f"local private/excluded path forbidden: {norm}")
             continue
         if exclude_opt and (
-            "opt_state" in name_lower or name_lower.endswith(".resume.txt") or "cloud_handoffs" in parts_lower
+            any("opt_state" in part for part in parts_lower)
+            or name_lower.endswith(".resume.txt")
+            or "cloud_handoffs" in parts_lower
         ):
             violations.append(f"optimizer resume/handoff state forbidden in public bundle: {norm}")
+            continue
+        if not any(_matches_allowlist_rule(norm, rule) for rule in allowed_rules):
+            violations.append(f"path outside declared release allowlist for {target}: {norm}")
     return violations
 
 
@@ -249,6 +297,11 @@ def _compute_holdout_diagnostics(h25: Mapping[str, Any]) -> dict[str, Any]:
     diff_stops = sum(
         1 for e in sp_events if e["arms"]["r2_h2_mean"]["n_stops"] != e["arms"]["r2_h2_p90"]["n_stops"]
     )
+    b0_h2_twostop_matches = sum(
+        1
+        for e in sp_events
+        if int(e["modal_clean_stops"]) == 2 and int(e["arms"]["b0_h2_mean"]["n_stops"]) == 2
+    )
 
     return {
         "origins_by_horizon": by_h,
@@ -262,6 +315,7 @@ def _compute_holdout_diagnostics(h25: Mapping[str, Any]) -> dict[str, Any]:
         "r2_h2_mean_vs_p90_diff_winner": diff_winner,
         "r2_h2_mean_vs_p90_diff_stops": diff_stops,
         "r2_h2_mean_vs_p90_total": len(sp_events),
+        "b0_h2_two_stop_matches": b0_h2_twostop_matches,
     }
 
 
@@ -283,6 +337,7 @@ def collect_paper_metrics(repo_root: Path) -> dict[str, Any]:
     t16 = _read_json(resolved["t16_benchmark"])
     t16_gpu = _read_json(resolved["t16_benchmark_wsl_gpu"])
     h25 = _read_json(resolved["holdout_2025_review"])
+    posthoc = _read_json(resolved["posthoc_diagnostics"])
 
     g0_pop = g0["population"]
     s1_m1 = dn["main_fits"]["M1"]
@@ -414,6 +469,9 @@ def collect_paper_metrics(repo_root: Path) -> dict[str, Any]:
             "failed_gates": list(s1_rev["failed_gates"]),
             "n_paired_circuits": int(s1_ga["severity_slope_pearson_r_gt_0p5"]["n_paired_circuits"]),
             "sev_slope_r": float(s1_ga["severity_slope_pearson_r_gt_0p5"]["ensemble_pearson_r"]),
+            "min_rho_margin": float(
+                s1_ga["strict_wear_ordering_above_2x_floor"]["min_rho_margin_over_2x_floor"]
+            ),
             "horizons": {str(h): dict(s1_gb["horizons"][str(h)]) for h in (1, 3, 5, 10)},
             "raw_mean": dict(s1_arms["global_m2_route_a_raw_mean"]),
             "raw_p90": dict(s1_arms["global_m2_route_a_raw_p90"]),
@@ -483,6 +541,7 @@ def collect_paper_metrics(repo_root: Path) -> dict[str, Any]:
         },
         "t16_benchmark": _extract_t16_metrics(t16),
         "t16_benchmark_wsl_gpu": _extract_t16_metrics(t16_gpu),
+        "posthoc_diagnostics": posthoc,
         "holdout_2025": {
             "pre_holdout_git_commit": str(h25["provenance"]["pre_holdout_git_commit"]),
             "eligibility_summary": dict(h25["eligibility_summary"]),
@@ -499,10 +558,17 @@ def collect_paper_metrics(repo_root: Path) -> dict[str, Any]:
     }
 
 
+def _tex_minus(text: str) -> str:
+    """Replace a leading ASCII hyphen with a LaTeX math minus sign."""
+    if text.startswith("-"):
+        return f"\\ensuremath{{-}}{text[1:]}"
+    return text
+
+
 def _fmt_num(value: float, digits: int = 3) -> str:
     if not math.isfinite(value):
         raise ValueError(f"non-finite metric value: {value}")
-    return f"{value:.{digits}f}"
+    return _tex_minus(f"{value:.{digits}f}")
 
 
 def _fmt_pct(fraction: float, digits: int = 1) -> str:
@@ -510,8 +576,47 @@ def _fmt_pct(fraction: float, digits: int = 1) -> str:
 
 
 def _fmt_signed_pct(fraction: float, digits: int = 2) -> str:
-    sign = "+" if fraction >= 0 else ""
-    return f"{sign}{fraction * 100.0:.{digits}f}\\%"
+    pct = fraction * 100.0
+    if not math.isfinite(pct):
+        raise ValueError(f"non-finite percentage value: {fraction}")
+    if pct < 0:
+        return f"\\ensuremath{{-}}{abs(pct):.{digits}f}\\%"
+    return f"+{pct:.{digits}f}\\%"
+
+
+def _fmt_signed_num(value: float, digits: int = 2) -> str:
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite signed metric value: {value}")
+    if value < 0:
+        return f"\\ensuremath{{-}}{abs(value):.{digits}f}"
+    return f"+{value:.{digits}f}"
+
+
+def _fmt_speedup(value: float, digits: int = 1) -> str:
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite speedup value: {value}")
+    return f"{value:,.{digits}f}\\ensuremath{{\\times}}"
+
+
+def _fmt_sci_tex(value: float, sig_digits: int = 2) -> str:
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"scientific notation expects positive finite float, got {value}")
+    mantissa_str, exp_str = f"{value:.{sig_digits - 1}e}".split("e")
+    return f"${mantissa_str}\\times 10^{{{int(exp_str)}}}$"
+
+
+def _fmt_signed_sci_tex(value: float, digits: int = 1) -> str:
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite scientific value: {value}")
+    if value == 0.0:
+        return "$0$"
+    exp = int(math.floor(math.log10(abs(value))))
+    mant = abs(value) / (10.0**exp)
+    if round(mant, digits) >= 10.0:
+        mant /= 10.0
+        exp += 1
+    sign = "-" if value < 0 else ""
+    return f"${sign}{mant:.{digits}f}\\times 10^{{{exp}}}$"
 
 
 def render_metrics_macros_tex(metrics: Mapping[str, Any]) -> str:
@@ -608,6 +713,40 @@ def render_metrics_macros_tex(metrics: Mapping[str, Any]) -> str:
     h25_sc6 = h25["strategy_c6"]
     h25_src = "holdout_2025_r2_20261202/review.json"
 
+    diag = metrics["posthoc_diagnostics"]
+    s2c = diag["stage2_circuit_bootstrap"]
+    s2c_ex = s2c["ex_f4"]
+    s2c_pool = s2c["pooled_6fold"]
+    dev_u = diag["dev_m2_v1_h5_uncertainty"]
+    dev_m2 = dev_u["models"]["M2_v1"]
+    dev_b0 = dev_u["models"]["B0"]
+    dev_noise = dev_u["frozen_r2_member_noise_s"]
+    h25u_all = diag["holdout_2025_uncertainty"]
+    h25u = h25u_all["models"]
+    h25u_pair = h25u_all["paired_probabilistic_ci"]
+    h25u_swap = h25u_all["swapped_scale_sensitivity"]
+    h25u_r2u = h25u["R2_unit"]
+    h25u_r2h = h25u["R2_h2"]
+    h25u_b0u = h25u["B0_unit"]
+    pava_aud = diag["pava_alteration_audit"]
+    pava_roles = pava_aud["by_role"]
+    oh = diag["observed_hard_usage"]
+    oh_dev = oh["dev_primary_29"]
+    oh_25 = oh["holdout_2025_primary_16"]
+    sa = diag["strategy_audits"]
+    sa_dev29 = sa["dev_primary_29"]
+    sa_dev28 = sa["dev_matched_28"]
+    sa_25 = sa["holdout_2025_primary_16"]
+    sa_25_ex = sa["holdout_2025_primary_ex_lusail_15"]
+    sa_25_clean = sa["holdout_2025_clean_13"]
+    sa_25_gaps = sa["holdout_2025_r2_h2_mean_vs_p90_gaps"]
+    sa_25_perm = sa["holdout_2025_gap_exact_sign_flip"]
+    sa_cal = sa["frozen_calibration_details"]
+    sa_cross = sa["stage2_high_lr_crossovers"]
+    sa_25h4 = sa["holdout_2025_h4_extra"]
+    s2_folds_map = {str(row["fold"]): row for row in st2["per_fold"]}
+    diag_src = "paper_posthoc_diagnostics_20261204/diagnostics.json"
+
     macros: list[tuple[str, str, str]] = [
         ("ApexLicenseName", str(metrics["license"]), "configs/release_manifest_v1.yaml"),
         ("ApexGZeroConfiguredEvents", f"{g0['configured_events']}", "G0 acceptance.json"),
@@ -626,10 +765,13 @@ def render_metrics_macros_tex(metrics: Mapping[str, Any]) -> str:
         ("ApexGOneBOneMidHFiveRMSE", _fmt_num(g1_scores["B1"]["5"]["rmse"], 3), "G1 review.json"),
         ("ApexGOneBTwoMidHFiveRMSE", _fmt_num(g1_scores["B2"]["5"]["rmse"], 3), "G1 review.json"),
         ("ApexGOneBThreeMidHFiveRMSE", _fmt_num(g1_scores["B3"]["5"]["rmse"], 3), "G1 review.json"),
-        ("ApexGOneBZeroVsBThreePct", f"+{_fmt_num(b0_vs_b3['estimate_pct'], 2)}\\%", "G1 review.json"),
+        ("ApexGOneBZeroVsBThreePct", f"{_fmt_signed_num(b0_vs_b3['estimate_pct'], 2)}\\%", "G1 review.json"),
         (
             "ApexGOneBZeroVsBThreeCI",
-            f"[{_fmt_num(b0_vs_b3['ci_low_pct'], 2)}\\%, +{_fmt_num(b0_vs_b3['ci_high_pct'], 2)}\\%]",
+            (
+                f"[{_fmt_signed_num(b0_vs_b3['ci_low_pct'], 2)}\\%, "
+                f"{_fmt_signed_num(b0_vs_b3['ci_high_pct'], 2)}\\%]"
+            ),
             "G1 review.json",
         ),
         ("ApexGOnePairedRaces", f"{b0_vs_b3['n_races']}", "G1 review.json"),
@@ -683,16 +825,16 @@ def render_metrics_macros_tex(metrics: Mapping[str, Any]) -> str:
             _fmt_num(arms["global_naive_midpoint"]["gap_mean_laps"], 2),
             "route_a_eval.json",
         ),
-        ("ApexRouteABootMeanDiff", _fmt_num(pb_mean["gap_diff_mean_laps"], 2), "route_a_eval.json"),
+        ("ApexRouteABootMeanDiff", _fmt_signed_num(pb_mean["gap_diff_mean_laps"], 2), "route_a_eval.json"),
         (
             "ApexRouteABootMeanCI",
-            f"[{_fmt_num(pb_mean['ci95_low'], 2)}, +{_fmt_num(pb_mean['ci95_high'], 2)}]",
+            f"[{_fmt_signed_num(pb_mean['ci95_low'], 2)}, {_fmt_signed_num(pb_mean['ci95_high'], 2)}]",
             "route_a_eval.json",
         ),
-        ("ApexRouteABootPNinetyDiff", _fmt_num(pb_p90["gap_diff_mean_laps"], 2), "route_a_eval.json"),
+        ("ApexRouteABootPNinetyDiff", _fmt_signed_num(pb_p90["gap_diff_mean_laps"], 2), "route_a_eval.json"),
         (
             "ApexRouteABootPNinetyCI",
-            f"[{_fmt_num(pb_p90['ci95_low'], 2)}, {_fmt_num(pb_p90['ci95_high'], 2)}]",
+            f"[{_fmt_signed_num(pb_p90['ci95_low'], 2)}, {_fmt_signed_num(pb_p90['ci95_high'], 2)}]",
             "route_a_eval.json",
         ),
         (
@@ -1011,20 +1153,24 @@ def render_metrics_macros_tex(metrics: Mapping[str, Any]) -> str:
         ("ApexStageTwoVOneGapMedian", _fmt_num(st2_v1["gap_median_laps"], 2), st2_src),
         ("ApexStageTwoVOneGapMean", _fmt_num(st2_v1["gap_mean_laps"], 2), st2_src),
         ("ApexStageTwoVOneStopMatchPct", _fmt_pct(st2_v1["modal_stop_agreement_rate"], 1), st2_src),
-        ("ApexStageTwoRawVsMTwoVOneGapDiff", f"+{_fmt_num(st2_pb_v1['gap_diff_mean_laps'], 2)}", st2_src),
+        (
+            "ApexStageTwoRawVsMTwoVOneGapDiff",
+            _fmt_signed_num(st2_pb_v1["gap_diff_mean_laps"], 2),
+            st2_src,
+        ),
         (
             "ApexStageTwoRawVsBZeroGapDiff",
-            f"{st2_pb_b0['gap_diff_mean_laps']:+.2f}",
+            _fmt_signed_num(st2_pb_b0["gap_diff_mean_laps"], 2),
             st2_src,
         ),
         (
             "ApexStageTwoRawVsBZeroStopDiffPP",
-            f"{st2_pb_b0['stop_match_diff_mean'] * 100.0:+.1f}",
+            _fmt_signed_num(st2_pb_b0["stop_match_diff_mean"] * 100.0, 1),
             st2_src,
         ),
         (
             "ApexStageTwoRawVsBZeroHardDiffPP",
-            f"{st2_pb_b0['hard_usage_diff_mean'] * 100.0:+.1f}",
+            _fmt_signed_num(st2_pb_b0["hard_usage_diff_mean"] * 100.0, 1),
             st2_src,
         ),
         (
@@ -1072,30 +1218,30 @@ def render_metrics_macros_tex(metrics: Mapping[str, Any]) -> str:
         ("ApexTSixteenGlobalTransferMs", _fmt_num(t16g["transfer_s"] * 1000.0, 3), t16_src),
         ("ApexTSixteenGlobalEtoEMs", _fmt_num(t16g["end_to_end_jax_median_s"] * 1000.0, 2), t16_src),
         ("ApexTSixteenGlobalNumpyS", _fmt_num(t16g["numpy_reference_s"], 3), t16_src),
-        ("ApexTSixteenGlobalSpeedupWarm", f"{t16g['speedup_warm_vs_numpy']:.1f}x", t16_src),
-        ("ApexTSixteenGlobalSpeedupEtoE", f"{t16g['speedup_end_to_end_vs_numpy']:.1f}x", t16_src),
+        ("ApexTSixteenGlobalSpeedupWarm", _fmt_speedup(t16g["speedup_warm_vs_numpy"]), t16_src),
+        ("ApexTSixteenGlobalSpeedupEtoE", _fmt_speedup(t16g["speedup_end_to_end_vs_numpy"]), t16_src),
         ("ApexTSixteenLocalStratN", f"{t16l['n_strategies']:,}", t16_src),
         ("ApexTSixteenLocalCompileS", _fmt_num(t16l["compile_s"], 3), t16_src),
         ("ApexTSixteenLocalWarmMs", _fmt_num(t16l["warm_median_s"] * 1000.0, 2), t16_src),
         ("ApexTSixteenLocalTransferMs", _fmt_num(t16l["transfer_s"] * 1000.0, 3), t16_src),
         ("ApexTSixteenLocalEtoEMs", _fmt_num(t16l["end_to_end_jax_median_s"] * 1000.0, 2), t16_src),
         ("ApexTSixteenLocalNumpyS", _fmt_num(t16l["numpy_reference_s"], 3), t16_src),
-        ("ApexTSixteenLocalSpeedupWarm", f"{t16l['speedup_warm_vs_numpy']:.1f}x", t16_src),
-        ("ApexTSixteenLocalSpeedupEtoE", f"{t16l['speedup_end_to_end_vs_numpy']:.1f}x", t16_src),
+        ("ApexTSixteenLocalSpeedupWarm", _fmt_speedup(t16l["speedup_warm_vs_numpy"]), t16_src),
+        ("ApexTSixteenLocalSpeedupEtoE", _fmt_speedup(t16l["speedup_end_to_end_vs_numpy"]), t16_src),
         ("ApexTSixteenGpuGlobalCompileS", _fmt_num(t16gg["compile_s"], 3), t16gpu_src),
         ("ApexTSixteenGpuGlobalWarmMs", _fmt_num(t16gg["warm_median_s"] * 1000.0, 3), t16gpu_src),
         ("ApexTSixteenGpuGlobalTransferMs", _fmt_num(t16gg["transfer_s"] * 1000.0, 3), t16gpu_src),
         ("ApexTSixteenGpuGlobalEtoEMs", _fmt_num(t16gg["end_to_end_jax_median_s"] * 1000.0, 2), t16gpu_src),
         ("ApexTSixteenGpuGlobalNumpyS", _fmt_num(t16gg["numpy_reference_s"], 3), t16gpu_src),
-        ("ApexTSixteenGpuGlobalSpeedupWarm", f"{t16gg['speedup_warm_vs_numpy']:.1f}x", t16gpu_src),
-        ("ApexTSixteenGpuGlobalSpeedupEtoE", f"{t16gg['speedup_end_to_end_vs_numpy']:.1f}x", t16gpu_src),
+        ("ApexTSixteenGpuGlobalSpeedupWarm", _fmt_speedup(t16gg["speedup_warm_vs_numpy"]), t16gpu_src),
+        ("ApexTSixteenGpuGlobalSpeedupEtoE", _fmt_speedup(t16gg["speedup_end_to_end_vs_numpy"]), t16gpu_src),
         ("ApexTSixteenGpuLocalCompileS", _fmt_num(t16gl["compile_s"], 3), t16gpu_src),
         ("ApexTSixteenGpuLocalWarmMs", _fmt_num(t16gl["warm_median_s"] * 1000.0, 3), t16gpu_src),
         ("ApexTSixteenGpuLocalTransferMs", _fmt_num(t16gl["transfer_s"] * 1000.0, 3), t16gpu_src),
         ("ApexTSixteenGpuLocalEtoEMs", _fmt_num(t16gl["end_to_end_jax_median_s"] * 1000.0, 2), t16gpu_src),
         ("ApexTSixteenGpuLocalNumpyS", _fmt_num(t16gl["numpy_reference_s"], 3), t16gpu_src),
-        ("ApexTSixteenGpuLocalSpeedupWarm", f"{t16gl['speedup_warm_vs_numpy']:.1f}x", t16gpu_src),
-        ("ApexTSixteenGpuLocalSpeedupEtoE", f"{t16gl['speedup_end_to_end_vs_numpy']:.1f}x", t16gpu_src),
+        ("ApexTSixteenGpuLocalSpeedupWarm", _fmt_speedup(t16gl["speedup_warm_vs_numpy"]), t16gpu_src),
+        ("ApexTSixteenGpuLocalSpeedupEtoE", _fmt_speedup(t16gl["speedup_end_to_end_vs_numpy"]), t16gpu_src),
         ("ApexHoldoutPreCommitShort", h25["pre_holdout_git_commit"][:8], h25_src),
         ("ApexHoldoutConfiguredN", f"{h25_elig['n_configured']}", h25_src),
         ("ApexHoldoutEligibleDryN", f"{h25_elig['n_eligible_dry']}", h25_src),
@@ -1263,12 +1409,12 @@ def render_metrics_macros_tex(metrics: Mapping[str, Any]) -> str:
         # T16 cross-host CPU/WSL2 ratios (confounded by OS/host)
         (
             "ApexTSixteenCpuVsGpuWarmRatio",
-            f"{t16g['warm_median_s'] / t16gg['warm_median_s']:.2f}x",
+            _fmt_speedup(t16g["warm_median_s"] / t16gg["warm_median_s"], 2),
             "t16 CPU + WSL2 GPU benchmark.json",
         ),
         (
             "ApexTSixteenCpuVsGpuEtoERatio",
-            f"{t16g['end_to_end_jax_median_s'] / t16gg['end_to_end_jax_median_s']:.2f}x",
+            _fmt_speedup(t16g["end_to_end_jax_median_s"] / t16gg["end_to_end_jax_median_s"], 2),
             "t16 CPU + WSL2 GPU benchmark.json",
         ),
         # T18 2025 holdout audit, calibration, LOO, paired strategy CIs, and objective switches
@@ -1374,37 +1520,40 @@ def render_metrics_macros_tex(metrics: Mapping[str, Any]) -> str:
         ("ApexHoldoutCsixHthreeBzeroUnitRMSE", _fmt_num(h25_c6_h3["B0_unit"]["rmse"], 3), h25_src),
         (
             "ApexHoldoutStratAllGapDiff",
-            f"{h25_sp_pair_all['gap_diff_mean_laps']:+.2f}",
+            _fmt_signed_num(h25_sp_pair_all["gap_diff_mean_laps"], 2),
             h25_src,
         ),
         (
             "ApexHoldoutStratAllGapDiffCI",
-            f"[{h25_sp_pair_all['gap_diff_ci95_low']:+.2f}, {h25_sp_pair_all['gap_diff_ci95_high']:+.3f}]",
+            (
+                f"[{_fmt_signed_num(h25_sp_pair_all['gap_diff_ci95_low'], 2)}, "
+                f"{_fmt_signed_num(round(h25_sp_pair_all['gap_diff_ci95_high'], 2), 2)}]"
+            ),
             h25_src,
         ),
         (
             "ApexHoldoutStratAllStopDiffPP",
-            f"{h25_sp_pair_all['stop_match_diff_mean'] * 100.0:+.1f}",
+            _fmt_signed_num(h25_sp_pair_all["stop_match_diff_mean"] * 100.0, 1),
             h25_src,
         ),
         (
             "ApexHoldoutStratAllStopDiffPPCI",
             (
-                f"[{h25_sp_pair_all['stop_match_ci95_low'] * 100.0:+.1f}, "
-                f"{h25_sp_pair_all['stop_match_ci95_high'] * 100.0:+.1f}]"
+                f"[{_fmt_signed_num(h25_sp_pair_all['stop_match_ci95_low'] * 100.0, 1)}, "
+                f"{_fmt_signed_num(h25_sp_pair_all['stop_match_ci95_high'] * 100.0, 1)}]"
             ),
             h25_src,
         ),
         (
             "ApexHoldoutStratCleanGapDiff",
-            f"{h25_sp_pair_clean['gap_diff_mean_laps']:+.2f}",
+            _fmt_signed_num(h25_sp_pair_clean["gap_diff_mean_laps"], 2),
             h25_src,
         ),
         (
             "ApexHoldoutStratCleanGapDiffCI",
             (
-                f"[{h25_sp_pair_clean['gap_diff_ci95_low']:+.2f}, "
-                f"{h25_sp_pair_clean['gap_diff_ci95_high']:+.2f}]"
+                f"[{_fmt_signed_num(h25_sp_pair_clean['gap_diff_ci95_low'], 2)}, "
+                f"{_fmt_signed_num(h25_sp_pair_clean['gap_diff_ci95_high'], 2)}]"
             ),
             h25_src,
         ),
@@ -1418,6 +1567,592 @@ def render_metrics_macros_tex(metrics: Mapping[str, Any]) -> str:
             f"{h25_diag['r2_h2_mean_vs_p90_diff_stops']}",
             h25_src,
         ),
+        # Post-hoc diagnostics (Batch 2A: circuit CIs, H=5 uncertainty decomposition, obs HARD, kappa)
+        ("ApexStageTwoExFFourCircuitsN", f"{s2c_ex['n_circuits']}", diag_src),
+        ("ApexStageTwoPooledCircuitsN", f"{s2c_pool['n_circuits']}", diag_src),
+        *(
+            (
+                f"ApexStageTwo{cohort_name}{method_name}CIvs{reference_name}",
+                f"[{_fmt_signed_pct(ci['ci95_low'], 2)}, {_fmt_signed_pct(ci['ci95_high'], 2)}]",
+                diag_src,
+            )
+            for method_name, method in (("Circuit", "circuit_then_stint"), ("CircuitBlock", "circuit_block"))
+            for cohort_name, cohort in (("ExFFour", s2c_ex), ("Pooled", s2c_pool))
+            for reference_name, reference in (("MTwoVOne", "vs_M2_v1"), ("BZero", "vs_B0"))
+            for ci in (cohort[reference][method],)
+        ),
+        ("ApexHoldoutPrimaryHfiveRtwoUnitMAE", _fmt_num(h25u_r2u["mae"], 3), diag_src),
+        ("ApexHoldoutPrimaryHfiveBzeroUnitMAE", _fmt_num(h25u_b0u["mae"], 3), diag_src),
+        ("ApexHoldoutPrimaryHfiveRtwoUnitGaussCRPS", _fmt_num(h25u_r2u["gaussian"]["crps"], 3), diag_src),
+        (
+            "ApexHoldoutPrimaryHfiveRtwoUnitGaussWidthNinety",
+            _fmt_num(h25u_r2u["gaussian"]["width_90"], 2),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutPrimaryHfiveRtwoUnitGaussCovNinetyPct",
+            _fmt_pct(h25u_r2u["gaussian"]["coverage_90"], 2),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutPrimaryHfiveRtwoUnitWithinRMS",
+            _fmt_num(h25u_r2u["variance_decomposition"]["within_rms"], 3),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutPrimaryHfiveRtwoUnitBetweenRMS",
+            _fmt_num(h25u_r2u["variance_decomposition"]["between_rms"], 3),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutPrimaryHfiveRtwoUnitWithinSharePct",
+            _fmt_pct(h25u_r2u["variance_decomposition"]["within_share"], 1),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutPrimaryHfiveRtwoUnitBetweenSharePct",
+            _fmt_pct(h25u_r2u["variance_decomposition"]["between_share"], 1),
+            diag_src,
+        ),
+        *(
+            (
+                f"ApexHoldoutPrimaryHfiveRtwoUnit{suffix}",
+                formatter(h25u_r2u["variance_decomposition"][key], digits),
+                diag_src,
+            )
+            for suffix, key, formatter, digits in (
+                ("FixedNoiseSharePct", "fixed_noise_share", _fmt_pct, 1),
+                ("AnchorSharePct", "anchor_share", _fmt_pct, 1),
+                ("FixedNoiseRMS", "fixed_noise_rms", _fmt_num, 3),
+                ("AnchorRMS", "anchor_rms", _fmt_num, 3),
+            )
+        ),
+        (
+            "ApexHoldoutPrimaryHfiveRtwoUnitCovNinetyAbsErrPP",
+            _fmt_num(h25u_r2u["mixture"]["cov_90_abs_err"] * 100.0, 2),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutPrimaryHfiveBzeroUnitCovNinetyAbsErrPP",
+            _fmt_num(h25u_b0u["mixture"]["cov_90_abs_err"] * 100.0, 2),
+            diag_src,
+        ),
+        ("ApexDevObsDriverHardMeanPct", _fmt_pct(oh_dev["driver_hard_rate_mean"], 1), diag_src),
+        ("ApexDevObsDriverHardMedPct", _fmt_pct(oh_dev["driver_hard_rate_median"], 1), diag_src),
+        ("ApexDevObsMajHardRacesN", f"{oh_dev['majority_hard_races_n']}", diag_src),
+        ("ApexDevObsMajHardPct", _fmt_pct(oh_dev["majority_hard_races_rate"], 1), diag_src),
+        ("ApexHoldoutObsDriverHardMeanPct", _fmt_pct(oh_25["driver_hard_rate_mean"], 1), diag_src),
+        ("ApexHoldoutObsDriverHardMedPct", _fmt_pct(oh_25["driver_hard_rate_median"], 1), diag_src),
+        ("ApexHoldoutObsMajHardRacesN", f"{oh_25['majority_hard_races_n']}", diag_src),
+        ("ApexHoldoutObsMajHardPct", _fmt_pct(oh_25["majority_hard_races_rate"], 1), diag_src),
+        (
+            "ApexRouteAFixedDbZeroOneHardPct",
+            _fmt_pct(sa_dev29["global_m2_pava_db_0.10_mean"]["hard_usage_rate"], 1),
+            diag_src,
+        ),
+        (
+            "ApexRouteAFixedDbZeroOneGapMean",
+            _fmt_num(sa_dev29["global_m2_pava_db_0.10_mean"]["gap_mean_laps"], 2),
+            diag_src,
+        ),
+        (
+            "ApexRouteALocalMTwoHardPct",
+            _fmt_pct(sa_dev29["local_m2_emp_pava_mean"]["hard_usage_rate"], 1),
+            diag_src,
+        ),
+        (
+            "ApexRouteALocalMTwoGapMean",
+            _fmt_num(sa_dev29["local_m2_emp_pava_mean"]["gap_mean_laps"], 2),
+            diag_src,
+        ),
+        (
+            "ApexRouteALocalMTwoStopMatchPct",
+            _fmt_pct(sa_dev29["local_m2_emp_pava_mean"]["modal_stop_agreement_rate"], 1),
+            diag_src,
+        ),
+        (
+            "ApexRouteAMatchedExcludedEvent",
+            sa_dev28["excluded_events"][0].replace("_", "\\_"),
+            diag_src,
+        ),
+        (
+            "ApexRouteAMatchedMTwoGapMean",
+            _fmt_num(sa_dev28["arms"]["global_m2_emp_pava_mean"]["gap_mean_laps"], 2),
+            diag_src,
+        ),
+        (
+            "ApexRouteAMatchedMTwoStopMatchPct",
+            _fmt_pct(sa_dev28["arms"]["global_m2_emp_pava_mean"]["modal_stop_agreement_rate"], 1),
+            diag_src,
+        ),
+        (
+            "ApexRouteABZeroTwoStopRecallPct",
+            _fmt_pct(sa_dev28["arms"]["global_b0_emp_pava_mean"]["confusion"]["recall_2stop"], 1),
+            diag_src,
+        ),
+        (
+            "ApexRouteABZeroKappa",
+            _fmt_num(sa_dev28["arms"]["global_b0_emp_pava_mean"]["confusion"]["cohens_kappa"], 2),
+            diag_src,
+        ),
+        (
+            "ApexRouteAMTwoEmpPavaKappa",
+            _fmt_num(sa_dev29["global_m2_emp_pava_mean"]["confusion"]["cohens_kappa"], 2),
+            diag_src,
+        ),
+        (
+            "ApexRouteAMTwoTwoStopRecallPct",
+            _fmt_pct(sa_dev29["global_m2_emp_pava_mean"]["confusion"]["recall_2stop"], 1),
+            diag_src,
+        ),
+        (
+            "ApexRouteAAssumedRawTwoStopRecallPct",
+            _fmt_pct(sa_dev29["global_m2_v1_db_0.3_mean"]["confusion"]["recall_2stop"], 1),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratNaiveGapMed",
+            _fmt_num(sa_25["global_naive_midpoint"]["gap_median_laps"], 2),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratNaiveGapMean",
+            _fmt_num(sa_25["global_naive_midpoint"]["gap_mean_laps"], 2),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratNaiveMatchPct",
+            _fmt_pct(sa_25["global_naive_midpoint"]["modal_stop_agreement_rate"], 1),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratRtwoUnitTwoStopRecallPct",
+            _fmt_pct(sa_25["r2_unit_mean"]["confusion"]["recall_2stop"], 1),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratRtwoUnitKappa",
+            _fmt_num(sa_25["r2_unit_mean"]["confusion"]["cohens_kappa"], 2),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratRtwoHtwoTwoStopRecallPct",
+            _fmt_pct(sa_25["r2_h2_mean"]["confusion"]["recall_2stop"], 1),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratRtwoHtwoKappa",
+            _fmt_num(sa_25["r2_h2_mean"]["confusion"]["cohens_kappa"], 2),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratBzeroUnitTwoStopRecallPct",
+            _fmt_pct(sa_25["b0_unit_mean"]["confusion"]["recall_2stop"], 1),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratBzeroUnitKappa",
+            _fmt_num(sa_25["b0_unit_mean"]["confusion"]["cohens_kappa"], 2),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratHfourEnsPNinetyTau",
+            _fmt_num(sa_25h4["global_boot_r2_ens30_p90"]["mean_tau"], 4),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratHfourEnsPNinetyMinTau",
+            _fmt_num(sa_25h4["global_boot_r2_ens30_p90"]["min_tau"], 4),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratHfourPitPNinetyTau",
+            _fmt_num(sa_25h4["global_pit_shift_r2_h2_p90"]["mean_tau"], 4),
+            diag_src,
+        ),
+        ("ApexStageTwoExFFourRacesN", f"{s2c_ex['n_races']}", diag_src),
+        ("ApexStageTwoExFFourStintsN", f"{s2c_ex['n_stints']:,}", diag_src),
+        ("ApexStageTwoExFFourRMSE", _fmt_num(s2c_ex["m2_route_a"]["rmse"], 3), diag_src),
+        ("ApexStageTwoExFFourCRPS", _fmt_num(s2c_ex["m2_route_a"]["crps"], 3), diag_src),
+        ("ApexStageTwoExFFourMTwoVOneRMSE", _fmt_num(s2c_ex["m2_v1"]["rmse"], 3), diag_src),
+        ("ApexStageTwoExFFourBZeroRMSE", _fmt_num(s2c_ex["b0"]["rmse"], 3), diag_src),
+        ("ApexHoldoutPrimaryHfiveRtwoHtwoMAE", _fmt_num(h25u["R2_h2"]["mae"], 3), diag_src),
+        (
+            "ApexHoldoutPrimaryHfiveRtwoHtwoWithinRMS",
+            _fmt_num(h25u["R2_h2"]["variance_decomposition"]["within_rms"], 3),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutPrimaryHfiveRtwoHtwoBetweenRMS",
+            _fmt_num(h25u["R2_h2"]["variance_decomposition"]["between_rms"], 3),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutPrimaryHfiveRtwoUnitCleanMatchPct",
+            _fmt_pct(sa_25_clean["r2_unit_mean"]["modal_stop_agreement_rate"], 1),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutPrimaryHfiveRtwoUnitCleanKappa",
+            _fmt_num(sa_25_clean["r2_unit_mean"]["confusion"]["cohens_kappa"], 2),
+            diag_src,
+        ),
+        (
+            "ApexRouteAAssumedRawKappa",
+            _fmt_num(sa_dev29["global_m2_v1_db_0.3_mean"]["confusion"]["cohens_kappa"], 2),
+            diag_src,
+        ),
+        (
+            "ApexRouteAFixedDbZeroOneStopMatchPct",
+            _fmt_pct(sa_dev29["global_m2_pava_db_0.10_mean"]["modal_stop_agreement_rate"], 1),
+            diag_src,
+        ),
+        (
+            "ApexRouteALocalMTwoTwoStopRecallPct",
+            _fmt_pct(sa_dev29["local_m2_emp_pava_mean"]["confusion"]["recall_2stop"], 1),
+            diag_src,
+        ),
+        (
+            "ApexRouteALocalMTwoKappa",
+            _fmt_num(sa_dev29["local_m2_emp_pava_mean"]["confusion"]["cohens_kappa"], 2),
+            diag_src,
+        ),
+        (
+            "ApexRouteAMatchedBZeroStopMatchPct",
+            _fmt_pct(sa_dev28["arms"]["global_b0_emp_pava_mean"]["modal_stop_agreement_rate"], 1),
+            diag_src,
+        ),
+        (
+            "ApexRouteAMatchedMTwoTwoStopRecallPct",
+            _fmt_pct(sa_dev28["arms"]["global_m2_emp_pava_mean"]["confusion"]["recall_2stop"], 1),
+            diag_src,
+        ),
+        (
+            "ApexRouteAMatchedMTwoKappa",
+            _fmt_num(sa_dev28["arms"]["global_m2_emp_pava_mean"]["confusion"]["cohens_kappa"], 2),
+            diag_src,
+        ),
+        (
+            "ApexRouteAPNinetyStopMatchPct",
+            _fmt_pct(sa_dev29["global_m2_emp_pava_p90"]["modal_stop_agreement_rate"], 1),
+            diag_src,
+        ),
+        (
+            "ApexRouteAPNinetyKappa",
+            _fmt_num(sa_dev29["global_m2_emp_pava_p90"]["confusion"]["cohens_kappa"], 2),
+            diag_src,
+        ),
+        (
+            "ApexRouteAAlwaysOneStopMatchPct",
+            _fmt_pct(sa_dev29["always_1_stop"]["modal_stop_agreement_rate"], 1),
+            diag_src,
+        ),
+        # Swapped-scale CRPS, overdispersion ratios, and PAVA cell-alteration diagnostics
+        (
+            "ApexHoldoutSwapRtwoMeanBzeroSigCRPS",
+            _fmt_num(h25u_swap["r2_unit_mean_with_b0_sigma"]["crps"], 3),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutSwapRtwoMeanBzeroSigCovNinetyPct",
+            _fmt_pct(h25u_swap["r2_unit_mean_with_b0_sigma"]["coverage_90"], 2),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutSwapBzeroMeanRtwoSigCRPS",
+            _fmt_num(h25u_swap["b0_unit_mean_with_r2_unit_sigma"]["crps"], 3),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutSwapBzeroMeanRtwoSigCovNinetyPct",
+            _fmt_pct(h25u_swap["b0_unit_mean_with_r2_unit_sigma"]["coverage_90"], 2),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutPrimaryHfiveRtwoUnitEnsRMS",
+            _fmt_num(h25u_r2u["variance_decomposition"]["total_rms"], 3),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutPrimaryHfiveBzeroUnitEnsRMS",
+            _fmt_num(h25u_b0u["variance_decomposition"]["total_rms"], 3),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutPrimaryHfiveRtwoUnitDispRatio",
+            _fmt_speedup(h25u_r2u["variance_decomposition"]["sigma_to_rmse_ratio"], 2),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutPrimaryHfiveBzeroUnitDispRatio",
+            _fmt_speedup(h25u_b0u["variance_decomposition"]["sigma_to_rmse_ratio"], 2),
+            diag_src,
+        ),
+        ("ApexPavaTotalCells", f"{int(pava_aud['total_cells']):,}", diag_src),
+        ("ApexPavaAlteredCells", f"{int(pava_aud['altered_cells']):,}", diag_src),
+        ("ApexPavaEarlyTotalCells", f"{int(pava_aud['early_tau_le_5']['total_cells']):,}", diag_src),
+        ("ApexPavaEarlyAlteredCells", f"{int(pava_aud['early_tau_le_5']['altered_cells']):,}", diag_src),
+        ("ApexPavaAlteredPct", f"{pava_aud['altered_pct']:.1f}\\%", diag_src),
+        ("ApexPavaEarlyAlteredPct", f"{pava_aud['early_tau_le_5']['altered_pct']:.1f}\\%", diag_src),
+        ("ApexPavaLateAlteredPct", f"{pava_aud['later_tau_gt_5']['altered_pct']:.1f}\\%", diag_src),
+        ("ApexPavaHardAlteredPct", f"{pava_roles['HARD']['altered_pct']:.1f}\\%", diag_src),
+        ("ApexPavaHardMeanDeltaS", _fmt_signed_num(pava_roles["HARD"]["mean_delta_s"], 3), diag_src),
+        (
+            "ApexPavaHardEarlyMeanDeltaS",
+            _fmt_signed_num(pava_roles["HARD"]["early_tau_le_5_mean_delta_s"], 3),
+            diag_src,
+        ),
+        ("ApexPavaMediumAlteredPct", f"{pava_roles['MEDIUM']['altered_pct']:.1f}\\%", diag_src),
+        ("ApexPavaMediumMeanDeltaS", _fmt_signed_num(pava_roles["MEDIUM"]["mean_delta_s"], 3), diag_src),
+        ("ApexPavaSoftAlteredPct", f"{pava_roles['SOFT']['altered_pct']:.1f}\\%", diag_src),
+        ("ApexPavaSoftMeanDeltaS", _fmt_signed_num(pava_roles["SOFT"]["mean_delta_s"], 3), diag_src),
+        (
+            "ApexPavaSoftEarlyMeanDeltaS",
+            _fmt_signed_num(pava_roles["SOFT"]["early_tau_le_5_mean_delta_s"], 3),
+            diag_src,
+        ),
+        # Export previously hardcoded prose metrics from verified saved JSONs
+        ("ApexGOneBTwoHOneMAE", _fmt_num(g1_scores["B2"]["1"]["mae"], 3), "G1 review.json"),
+        ("ApexGOneBTwoHTenRMSE", _fmt_num(g1_scores["B2"]["10"]["rmse"], 3), "G1 review.json"),
+        ("ApexStageOneFWearMargin", _fmt_num(st1["min_rho_margin"], 6), st1_src),
+        ("ApexStageOneBWearMargin", _fmt_num(st1b["min_rho_margin"], 6), st1b_src),
+        (
+            "ApexStageTwoFFiveWearMargin",
+            _fmt_signed_sci_tex(s2_folds_map["F5"]["min_rho_margin_over_2x_floor"], 1),
+            st2_src,
+        ),
+        (
+            "ApexStageTwoFSixWearMargin",
+            _fmt_signed_sci_tex(s2_folds_map["F6"]["min_rho_margin_over_2x_floor"], 1),
+            st2_src,
+        ),
+        ("ApexStageTwoFFiveSevR", _fmt_num(s2_folds_map["F5"]["severity_slope_pearson_r"], 3), st2_src),
+        (
+            "ApexStageTwoFThreeVsMTwoVOnePct",
+            _fmt_signed_pct(s2_folds_map["F3"]["h5_vs_m2_v1"]["rel_rmse_reduction"], 2),
+            st2_src,
+        ),
+        (
+            "ApexStageTwoRawVsMTwoVOneGapCI",
+            (
+                f"[{_fmt_signed_num(st2_pb_v1['gap_ci95_low'], 2)}, "
+                f"{_fmt_signed_num(st2_pb_v1['gap_ci95_high'], 2)}]"
+            ),
+            st2_src,
+        ),
+        (
+            "ApexHoldoutStratHtwoVsUnitGapDiff",
+            _fmt_signed_num(h25_sp["paired_all"]["r2_h2_vs_r2_unit"]["gap_diff_mean_laps"], 2),
+            h25_src,
+        ),
+        (
+            "ApexHoldoutStratHtwoVsUnitGapCI",
+            (
+                f"[{_fmt_signed_num(h25_sp['paired_all']['r2_h2_vs_r2_unit']['gap_diff_ci95_low'], 2)}, "
+                f"{_fmt_signed_num(h25_sp['paired_all']['r2_h2_vs_r2_unit']['gap_diff_ci95_high'], 2)}]"
+            ),
+            h25_src,
+        ),
+        (
+            "ApexHoldoutStratCsixHtwoMatchPct",
+            _fmt_pct(h25_sc6["all_arms"]["r2_h2_mean"]["modal_stop_agreement_rate"], 1),
+            h25_src,
+        ),
+        (
+            "ApexHoldoutStratRtwoUnitTwoStopMatches",
+            f"{int(sa_25['r2_unit_mean']['confusion']['c22'])}",
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratRtwoHtwoTwoStopMatches",
+            f"{int(sa_25['r2_h2_mean']['confusion']['c22'])}",
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratPrimaryTwoStopN",
+            f"{int(sa_25['r2_unit_mean']['confusion']['c21'] + sa_25['r2_unit_mean']['confusion']['c22'])}",
+            diag_src,
+        ),
+        (
+            "ApexRouteAMatchedBZeroGapMean",
+            _fmt_num(sa_dev28["arms"]["global_b0_emp_pava_mean"]["gap_mean_laps"], 2),
+            diag_src,
+        ),
+        ("ApexHoldoutPrimaryHfiveNStints", f"{int(h25_h5['R2_unit']['n_stints'])}", h25_src),
+        (
+            "ApexHoldoutStratBzeroHtwoTwoStopMatches",
+            f"{int(h25_diag['b0_h2_two_stop_matches'])}",
+            h25_src,
+        ),
+        (
+            "ApexHoldoutStratHtwoVsBzeroHtwoGapDiff",
+            _fmt_signed_num(h25_sp["paired_all"]["r2_h2_vs_b0_h2"]["gap_diff_mean_laps"], 2),
+            h25_src,
+        ),
+        (
+            "ApexHoldoutStratHtwoVsBzeroHtwoGapCI",
+            (
+                f"[{_fmt_signed_num(h25_sp['paired_all']['r2_h2_vs_b0_h2']['gap_diff_ci95_low'], 2)}, "
+                f"{_fmt_signed_num(h25_sp['paired_all']['r2_h2_vs_b0_h2']['gap_diff_ci95_high'], 2)}]"
+            ),
+            h25_src,
+        ),
+        # Round-5 zero-fit audits: public commit anchor, dev CRPS,
+        # 2025 CRPS/Cov90 CIs & PIT, ex-Lusail, flip cost
+        ("ApexHoldoutPublicCommitShort", "d5a8deb", "git history rewrite anchor"),
+        ("ApexDevMTwoVOneHFiveCRPS", _fmt_num(dev_m2["crps"], 3), diag_src),
+        ("ApexDevMTwoVOneHFiveCovNinetyPct", _fmt_pct(dev_m2["coverage_90"], 2), diag_src),
+        ("ApexDevMTwoVOneHFiveWidthNinety", _fmt_num(dev_m2["width_90"], 2), diag_src),
+        ("ApexDevBZeroHFiveCRPS", _fmt_num(dev_b0["crps"], 3), diag_src),
+        ("ApexDevBZeroHFiveCovNinetyPct", _fmt_pct(dev_b0["coverage_90"], 2), diag_src),
+        ("ApexDevBZeroHFiveWidthNinety", _fmt_num(dev_b0["width_90"], 2), diag_src),
+        ("ApexDevFrozenMemberNoiseMin", _fmt_num(dev_noise["min"], 3), diag_src),
+        ("ApexDevFrozenMemberNoiseMax", _fmt_num(dev_noise["max"], 3), diag_src),
+        ("ApexDevFrozenMemberNoiseRMS", _fmt_num(dev_noise["rms"], 3), diag_src),
+        ("ApexDevFrozenFThreeOutlierLow", _fmt_num(dev_noise["f3_outlier_scales_s"][0], 3), diag_src),
+        ("ApexDevFrozenFThreeOutlierHigh", _fmt_num(dev_noise["f3_outlier_scales_s"][1], 3), diag_src),
+        ("ApexDevBZeroPooledNoise", _fmt_num(dev_noise["b0_pooled_noise_s"], 3), diag_src),
+        (
+            "ApexHoldoutHFiveCRPSDiffVsBZero",
+            _fmt_signed_num(h25u_pair["r2_unit_minus_b0_unit_crps"]["diff_mean"], 3),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutHFiveCRPSDiffVsBZeroCI",
+            (
+                f"[{_fmt_signed_num(h25u_pair['r2_unit_minus_b0_unit_crps']['ci95_low'], 3)}, "
+                f"{_fmt_signed_num(h25u_pair['r2_unit_minus_b0_unit_crps']['ci95_high'], 3)}]"
+            ),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutHFiveCRPSDiffHtwoVsUnit",
+            _fmt_signed_num(h25u_pair["r2_h2_minus_r2_unit_crps"]["diff_mean"], 3),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutHFiveCRPSDiffHtwoVsUnitCI",
+            (
+                f"[{_fmt_signed_num(h25u_pair['r2_h2_minus_r2_unit_crps']['ci95_low'], 3)}, "
+                f"{_fmt_signed_num(h25u_pair['r2_h2_minus_r2_unit_crps']['ci95_high'], 3)}]"
+            ),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutHFiveCovNinetyDiffVsBZeroPP",
+            _fmt_signed_num(h25u_pair["r2_unit_minus_b0_unit_cov90_pp"]["diff_mean"], 2),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutHFiveCovNinetyDiffVsBZeroPPCI",
+            (
+                f"[{_fmt_signed_num(h25u_pair['r2_unit_minus_b0_unit_cov90_pp']['ci95_low'], 2)}, "
+                f"{_fmt_signed_num(h25u_pair['r2_unit_minus_b0_unit_cov90_pp']['ci95_high'], 2)}]"
+            ),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutRtwoUnitPitTailPct",
+            _fmt_pct(h25u_r2u["pit_calibration"]["tail_bin_share"], 1),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutRtwoUnitPitCentralPct",
+            _fmt_pct(h25u_r2u["pit_calibration"]["central_40_share"], 1),
+            diag_src,
+        ),
+        ("ApexHoldoutRtwoUnitPitKS", _fmt_num(h25u_r2u["pit_calibration"]["ks_stat_uniform"], 3), diag_src),
+        (
+            "ApexHoldoutRtwoHtwoPitTailPct",
+            _fmt_pct(h25u_r2h["pit_calibration"]["tail_bin_share"], 1),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutRtwoHtwoPitCentralPct",
+            _fmt_pct(h25u_r2h["pit_calibration"]["central_40_share"], 1),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutBzeroUnitPitTailPct",
+            _fmt_pct(h25u_b0u["pit_calibration"]["tail_bin_share"], 1),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutBzeroUnitPitCentralPct",
+            _fmt_pct(h25u_b0u["pit_calibration"]["central_40_share"], 1),
+            diag_src,
+        ),
+        ("ApexHoldoutBzeroUnitPitKS", _fmt_num(h25u_b0u["pit_calibration"]["ks_stat_uniform"], 3), diag_src),
+        (
+            "ApexHoldoutStratExLusailTwoStopN",
+            str(
+                int(
+                    sa_25_ex["r2_unit_mean"]["confusion"]["c21"]
+                    + sa_25_ex["r2_unit_mean"]["confusion"]["c22"]
+                )
+            ),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratExLusailRtwoUnitTwoStopMatches",
+            f"{int(sa_25_ex['r2_unit_mean']['confusion']['c22'])}",
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratExLusailRtwoUnitTwoStopPct",
+            _fmt_pct(sa_25_ex["r2_unit_mean"]["confusion"]["recall_2stop"], 1),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratExLusailRtwoHtwoTwoStopMatches",
+            f"{int(sa_25_ex['r2_h2_mean']['confusion']['c22'])}",
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratExLusailRtwoHtwoTwoStopPct",
+            _fmt_pct(sa_25_ex["r2_h2_mean"]["confusion"]["recall_2stop"], 1),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratExLusailBzeroUnitTwoStopMatches",
+            f"{int(sa_25_ex['b0_unit_mean']['confusion']['c22'])}",
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratExLusailBzeroUnitTwoStopPct",
+            _fmt_pct(sa_25_ex["b0_unit_mean"]["confusion"]["recall_2stop"], 1),
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratExLusailBzeroHtwoTwoStopMatches",
+            f"{int(sa_25_ex['b0_h2_mean']['confusion']['c22'])}",
+            diag_src,
+        ),
+        (
+            "ApexHoldoutStratExLusailBzeroHtwoTwoStopPct",
+            _fmt_pct(sa_25_ex["b0_h2_mean"]["confusion"]["recall_2stop"], 1),
+            diag_src,
+        ),
+        ("ApexHoldoutStratObjFlipCostMed", _fmt_num(sa_25_gaps["median_mean_cost_s"], 2), diag_src),
+        ("ApexHoldoutStratObjFlipCostMin", _fmt_num(sa_25_gaps["min_mean_cost_s"], 2), diag_src),
+        ("ApexHoldoutStratObjFlipCostMax", _fmt_num(sa_25_gaps["max_mean_cost_s"], 2), diag_src),
+        ("ApexHoldoutStratObjRolloutStdMin", _fmt_num(sa_25_gaps["rollout_std_min_s"], 2), diag_src),
+        ("ApexHoldoutStratObjRolloutStdMax", _fmt_num(sa_25_gaps["rollout_std_max_s"], 2), diag_src),
+        ("ApexHoldoutStratObjMcSeMin", _fmt_num(sa_25_gaps["single_arm_mc_se_min_s"], 2), diag_src),
+        ("ApexHoldoutStratObjMcSeMax", _fmt_num(sa_25_gaps["single_arm_mc_se_max_s"], 2), diag_src),
+        ("ApexHoldoutStratAllGapSignFlipP", _fmt_num(sa_25_perm["primary_16_p_two_sided"], 3), diag_src),
+        ("ApexHoldoutStratCleanGapSignFlipP", _fmt_num(sa_25_perm["clean_13_p_two_sided"], 3), diag_src),
+        ("ApexFrozenEmpOffsetMH", _fmt_num(sa_cal["delta_b_medium_vs_hard_s"], 3), diag_src),
+        ("ApexFrozenEmpOffsetSM", _fmt_num(sa_cal["delta_b_soft_vs_medium_s"], 3), diag_src),
+        ("ApexFrozenEmpPairsHM", f"{int(sa_cal['n_pairs_hm'])}", diag_src),
+        ("ApexFrozenEmpPairsMH", f"{int(sa_cal['n_pairs_mh'])}", diag_src),
+        ("ApexFrozenEmpPairsMS", f"{int(sa_cal['n_pairs_ms'])}", diag_src),
+        ("ApexFrozenEmpPairsSM", f"{int(sa_cal['n_pairs_sm'])}", diag_src),
+        ("ApexFrozenClippedCircuitsN", f"{len(sa_cal['clipped_floor_0p4_circuits'])}", diag_src),
+        ("ApexFrozenTotalCircuitsN", f"{int(sa_cal['n_circuits_total'])}", diag_src),
+        ("ApexFrozenPrimaryClippedN", f"{len(sa_cal['primary_2025_clipped_circuits'])}", diag_src),
+        ("ApexStageTwoHighLRCrossEvents", f"{int(sa_cross['events_with_all_5_crossover'])}", diag_src),
+        ("ApexStageTwoHighLREventTablesN", f"{int(sa_cross['n_event_tables'])}", diag_src),
     ]
 
     lines = [
@@ -1437,6 +2172,24 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
     ra = metrics["route_a"]
     arms = ra["arms"]
     h2 = ra["h2_2024"]
+    diag = metrics["posthoc_diagnostics"]
+    s2c = diag["stage2_circuit_bootstrap"]
+    s2c_ex = s2c["ex_f4"]
+    s2c_pool = s2c["pooled_6fold"]
+    dev_u = diag["dev_m2_v1_h5_uncertainty"]
+    dev_m2 = dev_u["models"]["M2_v1"]
+    dev_b0 = dev_u["models"]["B0"]
+    h25u_all = diag["holdout_2025_uncertainty"]
+    h25u = h25u_all["models"]
+    h25u_pair = h25u_all["paired_probabilistic_ci"]
+    oh_dev = diag["observed_hard_usage"]["dev_primary_29"]
+    sa = diag["strategy_audits"]
+    sa_dev29 = sa["dev_primary_29"]
+    sa_dev28 = sa["dev_matched_28"]["arms"]
+    sa_25_16 = sa["holdout_2025_primary_16"]
+    sa_25_15 = sa["holdout_2025_primary_ex_lusail_15"]
+    sa_25_13 = sa["holdout_2025_clean_13"]
+    sa_25_3 = sa["holdout_2025_c6_3"]
 
     g1_rows: list[str] = []
     for model in ("B0", "B1", "B2", "B3"):
@@ -1447,44 +2200,97 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
                 f"    {label} & {horizon} & {r['rmse']:.3f} & {r['mae']:.3f} & "
                 f"{r['crps']:.3f} & {r['coverage_50']:.3f} & {r['coverage_90']:.3f} \\\\"
             )
-        if model != "B3":
-            g1_rows.append("    \\midrule")
+        g1_rows.append("    \\midrule")
+    g1_rows.append(
+        f"    \\texttt{{M2}} (pooled 6-fold) & 5 & {dev_m2['rmse']:.3f} & {dev_m2['mae']:.3f} & "
+        f"{dev_m2['crps']:.3f} & {dev_m2['coverage_50']:.3f} & {dev_m2['coverage_90']:.3f} \\\\"
+    )
 
-    arm_specs = [
-        ("Global M2 (assumed $\\Delta b = 0.3\\,\\mathrm{s}$, raw)", arms["global_m2_v1_db_0.3_mean"]),
-        ("Global M2 (assumed $\\Delta b = 0.3\\,\\mathrm{s}$ + PAVA)", arms["global_m2_pava_db_0.30_mean"]),
-        ("Global M2 (emp. offsets, raw)", arms["global_m2_emp_unproj_mean"]),
-        ("Global M2 (emp. offsets + PAVA, mean)", arms["global_m2_emp_pava_mean"]),
-        ("Global M2 (emp. offsets + PAVA, p90)", arms["global_m2_emp_pava_p90"]),
-        ("Global B0 (emp. offsets + PAVA, mean)", arms["global_b0_emp_pava_mean"]),
-        ("Global naive midpoint heuristic", arms["global_naive_midpoint"]),
-        ("2024 matched M2 (no severity, $N=17$)", h2["global_m2_emp_pava_mean"]),
-        ("2024 matched M2 (2023 severity, $N=17$)", h2["global_m2_h2_sev_emp_pava_mean"]),
-    ]
-    ra_rows: list[str] = []
-    for title, row in arm_specs:
+    def _ra_row(title: str, row: Mapping[str, Any], cm: Mapping[str, Any] | None) -> str:
         hard_str = "--" if row["hard_usage_rate"] is None else f"{row['hard_usage_rate'] * 100.0:.1f}"
-        ra_rows.append(
+        rec2_str = "--" if cm is None else f"{cm['recall_2stop'] * 100.0:.1f}"
+        kap_str = "--" if cm is None else _fmt_num(cm["cohens_kappa"], 2)
+        return (
             f"    {title} & {row['n_events']} & {hard_str} & {row['gap_median_laps']:.2f} & "
-            f"{row['gap_mean_laps']:.2f} & {row['modal_stop_agreement_rate'] * 100.0:.1f} \\\\"
+            f"{row['gap_mean_laps']:.2f} & {row['modal_stop_agreement_rate'] * 100.0:.1f} & "
+            f"{rec2_str} & {kap_str} \\\\"
         )
+
+    ra_rows = [
+        _ra_row(
+            "Global M2 (assumed $\\Delta b = 0.3\\,\\mathrm{s}$, raw)",
+            arms["global_m2_v1_db_0.3_mean"],
+            sa_dev29["global_m2_v1_db_0.3_mean"]["confusion"],
+        ),
+        _ra_row(
+            "Global M2 (assumed $\\Delta b = 0.3\\,\\mathrm{s}$ + PAVA)",
+            arms["global_m2_pava_db_0.30_mean"],
+            sa_dev29["global_m2_pava_db_0.30_mean"]["confusion"],
+        ),
+        _ra_row(
+            "Global M2 ($\\Delta b = 0.10\\,\\mathrm{s}$ + PAVA)",
+            sa_dev29["global_m2_pava_db_0.10_mean"],
+            sa_dev29["global_m2_pava_db_0.10_mean"]["confusion"],
+        ),
+        _ra_row(
+            "Global M2 (emp.\\ offsets, raw)",
+            arms["global_m2_emp_unproj_mean"],
+            sa_dev29["global_m2_emp_unproj_mean"]["confusion"],
+        ),
+        _ra_row(
+            "Global M2 (emp.\\ offsets + PAVA, mean)",
+            arms["global_m2_emp_pava_mean"],
+            sa_dev29["global_m2_emp_pava_mean"]["confusion"],
+        ),
+        _ra_row(
+            "Global M2 (emp.\\ offsets + PAVA, p90)",
+            arms["global_m2_emp_pava_p90"],
+            sa_dev29["global_m2_emp_pava_p90"]["confusion"],
+        ),
+        _ra_row(
+            "Local window M2 (emp.\\ + PAVA, mean)",
+            sa_dev29["local_m2_emp_pava_mean"],
+            sa_dev29["local_m2_emp_pava_mean"]["confusion"],
+        ),
+        _ra_row(
+            "Global naive midpoint heuristic",
+            arms["global_naive_midpoint"],
+            sa_dev29["always_1_stop"]["confusion"],
+        ),
+        "    \\midrule",
+        _ra_row(
+            "Global M2 (emp.\\ + PAVA, matched)",
+            sa_dev28["global_m2_emp_pava_mean"],
+            sa_dev28["global_m2_emp_pava_mean"]["confusion"],
+        ),
+        _ra_row(
+            "Global B0 (emp.\\ + PAVA, matched)",
+            arms["global_b0_emp_pava_mean"],
+            sa_dev28["global_b0_emp_pava_mean"]["confusion"],
+        ),
+        "    \\midrule",
+        _ra_row("2024 matched M2 (no severity)", h2["global_m2_emp_pava_mean"], None),
+        _ra_row("2024 matched M2 (2023 severity)", h2["global_m2_h2_sev_emp_pava_mean"], None),
+    ]
 
     parts = [
         "% Auto-generated by scripts/export_paper_artifacts.py. Do not edit by hand.",
         "",
         "\\newcommand{\\ApexTableGOneMid}{%",
-        "\\begin{table}[t]",
+        "\\begin{table}[htbp]",
         "  \\centering",
         (
-            "  \\caption{Real-data G1 baseline benchmark across six circuit-grouped cross-validation folds "
-            "($\\phi_{\\mathrm{mid}} = 0.06$, 40 dry events, 2023--2024). All metrics derive "
-            "verbatim from \\texttt{experiments/g1\\_real\\_20261103/review.json}.}"
+            "  \\caption{Cross-validation baseline benchmark across six circuit-grouped folds "
+            "($\\phi_{\\mathrm{mid}} = 0.06$, 40 dry events, 2023--2024); bottom reference row "
+            f"appends the matched pooled $H=5$ \\texttt{{M2}} evaluation (W90 {dev_m2['width_90']:.2f}"
+            f"\\,s vs.\\ \\texttt{{B0}} {dev_b0['width_90']:.2f}\\,s; artifact mapping in "
+            "\\path{docs/publication.md}).}"
         ),
         "  \\label{tab:g1_mid}",
         "  \\small",
         "  \\begin{tabular}{lrrrrrr}",
         "    \\toprule",
-        "    Model & $h$ & RMSE (s) & MAE (s) & CRPS (s) & Cov-50 & Cov-90 \\\\",
+        "    Model & $H$ & RMSE (s) & MAE (s) & CRPS (s) & Cov-50 & Cov-90 \\\\",
         "    \\midrule",
         *g1_rows,
         "    \\bottomrule",
@@ -1496,20 +2302,36 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
         "\\begin{table}[t]",
         "  \\centering",
         (
-            "  \\caption{Zero-training global strategy evaluation (256 rollouts, seed 0) on clean primary "
-            "dry development races and causal 2023$\\rightarrow$2024 matched known-circuit transfer "
-            "(\\texttt{route\\_a\\_eval.json}).}"
+            "  \\caption{Zero-training global and local-window strategy evaluation (256 rollouts, seed 0) on "
+            "clean primary dry development races ($N=29$: 15 actual 1-stop, 14 actual 2-stop; observed "
+            f"teams use \\texttt{{HARD}} in {oh_dev['majority_hard_races_n']}/29 = "
+            f"{oh_dev['majority_hard_races_rate'] * 100.0:.1f}\\% majority-\\texttt{{HARD}} races, driver "
+            f"mean {oh_dev['driver_hard_rate_mean'] * 100.0:.1f}\\%, median "
+            f"{oh_dev['driver_hard_rate_median'] * 100.0:.1f}\\%) and 2024 matched known-circuit "
+            "empirical-severity scaling (2023 wear slopes applied on development base models, offsets, "
+            "heat, and pit-loss inputs; contrast with strictly 2023-trained Table~\\ref{tab:stage1b_h2}). "
+            "The local arm is an "
+            "observed-stop-conditioned sensitivity check. It centers windows on observed stops, builds "
+            "two-stop windows differently for observed one- and two-stop outcomes, and uses 4-lap "
+            "spacing for two stops (global: 5 laps). Matched $N=28$ rows exclude "
+            "\\texttt{2024\\_melbourne} where \\texttt{B0} lacks a nominated-compound slope. Two-stop recall "
+            "(2S Rec.) and Cohen's $\\kappa_{\\mathrm{C}}$ use $\\{1,2\\}$-stop primary cohorts. "
+            "The $N=17$ matched 2024 rows include two secondary 3-stop races (-- denotes a mixed "
+            "denominator). Primary 2024 2-stop recall rises from 28.6\\% to 42.9\\% with severity scaling.}"
         ),
         "  \\label{tab:route_a_strategy}",
-        "  \\small",
-        "  \\setlength{\\tabcolsep}{4.5pt}",
-        "  \\begin{tabular}{lrrrrr}",
+        "  \\scriptsize",
+        "  \\setlength{\\tabcolsep}{1.5pt}",
+        "  \\begin{tabular*}{\\textwidth}{@{\\extracolsep{\\fill}}lrrrrrrr}",
         "    \\toprule",
-        "    Arm & $N$ & HARD (\\%) & Med. gap & Mean gap & Stop match (\\%) \\\\",
+        (
+            "    Arm & $N$ & HARD (\\%) & Med.\\ gap & Mean gap & Match (\\%) & "
+            "2S Rec.\\ (\\%) & $\\kappa_{\\mathrm{C}}$ \\\\"
+        ),
         "    \\midrule",
         *ra_rows,
         "    \\bottomrule",
-        "  \\end{tabular}",
+        "  \\end{tabular*}",
         "\\end{table}%",
         "}",
         "",
@@ -1531,19 +2353,22 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
     parts.extend(
         [
             "\\newcommand{\\ApexTableStageOnePilot}{%",
-            "\\begin{table}[t]",
+            "\\begin{table}[htbp]",
             "  \\centering",
             (
-                "  \\caption{Branch 2 Stage 1 pilot (\\texttt{apexpinn.m2\\_route\\_a/v1} on outer fold "
+                "  \\caption{Hierarchical \\texttt{M2} pilot (outer fold "
                 "\\texttt{F4}, $\\phi_{\\mathrm{mid}}=0.06$, 7 races, 262 stints) vs.\\ frozen "
-                "\\texttt{M2\\_v1} and \\texttt{B0} (2,000 paired race-then-stint draws).}"
+                "\\texttt{M2} and \\texttt{B0} (2,000 paired race-then-stint draws).}"
             ),
             "  \\label{tab:stage1_f4}",
             "  \\small",
-            "  \\setlength{\\tabcolsep}{4.0pt}",
+            "  \\setlength{\\tabcolsep}{3.5pt}",
             "  \\begin{tabular}{rrrrrlrr}",
             "    \\toprule",
-            "    $h$ & $n$ & Route A & CRPS & M2\\_v1 & vs.\\ M2\\_v1 Red.\\ (95\\% CI) & B0 & vs.\\ B0 \\\\",
+            (
+                "    $H$ & $n$ & Hier.\\ M2 (s) & CRPS (s) & M2 (s) & "
+                "vs.\\ M2 Red.\\ (95\\% CI) & B0 (s) & vs.\\ B0 \\\\"
+            ),
             "    \\midrule",
             *st1_rows,
             "    \\bottomrule",
@@ -1570,20 +2395,23 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
     parts.extend(
         [
             "\\newcommand{\\ApexTableStageOneBTransfer}{%",
-            "\\begin{table}[t]",
+            "\\begin{table}[htbp]",
             "  \\centering",
             (
-                "  \\caption{Branch 2 Stage 1B causal temporal transfer (trained purely on 2023, "
-                "evaluated on 17 matched 2024 known circuits at $\\phi_{\\mathrm{mid}}=0.06$): "
-                "learned 2023 circuit severity vs.\\ forced unit $s=1.0$ "
-                "(\\texttt{route\\_a\\_stage1b\\_h2\\_review\\_20261127/review.json}).}"
+                "  \\caption{Prior-season severity transfer (2023$\\rightarrow$2024) of hierarchical "
+                "\\texttt{M2} (trained purely on 2023, evaluated on 17 matched 2024 known circuits at "
+                "$\\phi_{\\mathrm{mid}}=0.06$): learned 2023 circuit severity $\\alpha_j$ vs.\\ "
+                "forced unit $\\alpha=1$ (L-CRPS and U-CRPS denote learned vs.\\ unit CRPS).}"
             ),
             "  \\label{tab:stage1b_h2}",
             "  \\small",
-            "  \\setlength{\\tabcolsep}{4.0pt}",
+            "  \\setlength{\\tabcolsep}{3.5pt}",
             "  \\begin{tabular}{rrrrrrl}",
             "    \\toprule",
-            "    $h$ & $n$ & Learned & Unit $s=1$ & L-CRPS & U-CRPS & Paired Red.\\ (95\\% CI) \\\\",
+            (
+                "    $H$ & $n$ & Learned (s) & Unit $\\alpha=1$ (s) & L-CRPS (s) & "
+                "U-CRPS (s) & Paired Red.\\ (95\\% CI) \\\\"
+            ),
             "    \\midrule",
             *st1b_rows,
             "    \\bottomrule",
@@ -1595,26 +2423,52 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
     )
 
     st2 = metrics["stage2_pooled"]
-    st2_rows: list[str] = []
+    ex_m2_ci = s2c_ex["vs_M2_v1"]["circuit_then_stint"]
+    ex_b0_ci = s2c_ex["vs_B0"]["circuit_then_stint"]
+    pl_m2_ci = s2c_pool["vs_M2_v1"]["circuit_then_stint"]
+    pl_b0_ci = s2c_pool["vs_B0"]["circuit_then_stint"]
+
+    st2_rows: list[str] = [
+        (
+            f"    \\textbf{{ex-F4 ($H=5$, 19 circ.)*}} & {s2c_ex['n_forecasts']:,} & "
+            f"{s2c_ex['m2_route_a']['rmse']:.3f} & {s2c_ex['m2_route_a']['crps']:.3f} & "
+            f"{s2c_ex['m2_v1']['rmse']:.3f} & "
+            f"{_fmt_signed_pct(s2c_ex['vs_M2_v1']['rel_rmse_reduction'], 2)} "
+            f"[{_fmt_signed_pct(ex_m2_ci['ci95_low'], 2)}, {_fmt_signed_pct(ex_m2_ci['ci95_high'], 2)}] & "
+            f"{s2c_ex['b0']['rmse']:.3f} & "
+            f"{_fmt_signed_pct(s2c_ex['vs_B0']['rel_rmse_reduction'], 2)} "
+            f"[{_fmt_signed_pct(ex_b0_ci['ci95_low'], 2)}, {_fmt_signed_pct(ex_b0_ci['ci95_high'], 2)}] \\\\"
+        ),
+        "    \\midrule",
+    ]
     for h_str in ("1", "3", "5", "10"):
         row = st2["horizons"][h_str]
         m = row["M2_route_a"]
         rm2 = row["references"]["M2_v1"]
         rb0 = row["references"]["B0"]
+        h_lbl = f"Pooled ($H={h_str}$, 23 circ.)" if h_str == "5" else f"Pooled ($H={h_str}$)"
         st2_rows.append(
-            f"    {h_str} & {row['n_forecasts']:,} & {m['rmse']:.3f} & {m['crps']:.3f} & "
+            f"    {h_lbl} & {row['n_forecasts']:,} & {m['rmse']:.3f} & {m['crps']:.3f} & "
             f"{rm2['rmse']:.3f} & {_fmt_signed_pct(rm2['rel_rmse_reduction'], 2)} "
             f"[{_fmt_signed_pct(rm2['ci95_low'], 2)}, {_fmt_signed_pct(rm2['ci95_high'], 2)}] & "
-            f"{rb0['rmse']:.3f} & {_fmt_signed_pct(rb0['rel_rmse_reduction'], 2)} \\\\"
+            f"{rb0['rmse']:.3f} & {_fmt_signed_pct(rb0['rel_rmse_reduction'], 2)} "
+            f"[{_fmt_signed_pct(rb0['ci95_low'], 2)}, {_fmt_signed_pct(rb0['ci95_high'], 2)}] \\\\"
         )
+        if h_str == "5":
+            st2_rows.append(
+                "    \\quad\\textit{Circuit-clustered CI*} & "
+                f"{s2c_pool['n_forecasts']:,} & -- & -- & -- & "
+                f"\\textit{{{_fmt_signed_pct(s2c_pool['vs_M2_v1']['rel_rmse_reduction'], 2)} "
+                f"[{_fmt_signed_pct(pl_m2_ci['ci95_low'], 2)}, "
+                f"{_fmt_signed_pct(pl_m2_ci['ci95_high'], 2)}]}} & -- & "
+                f"\\textit{{{_fmt_signed_pct(s2c_pool['vs_B0']['rel_rmse_reduction'], 2)} "
+                f"[{_fmt_signed_pct(pl_b0_ci['ci95_low'], 2)}, "
+                f"{_fmt_signed_pct(pl_b0_ci['ci95_high'], 2)}]}} \\\\"
+            )
 
     fold_rows: list[str] = []
     for row in st2["per_fold"]:
-        lr_str = (
-            "1e-4"
-            if abs(row["learning_rate"] - 1e-4) < 1e-9
-            else ("0.1" if abs(row["learning_rate"] - 0.1) < 1e-9 else f"{row['learning_rate']:.2e}")
-        )
+        lr_str = _fmt_sci_tex(float(row["learning_rate"]), sig_digits=2)
         m2r = row["h5_vs_m2_v1"]
         b0r = row["h5_vs_b0"]
         ga_str = f"{row['sub_gates_passed']}/{row['sub_gates_total']}"
@@ -1630,45 +2484,59 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
     parts.extend(
         [
             "\\newcommand{\\ApexTableStageTwoPooledForecasts}{%",
-            "\\begin{table}[t]",
+            "\\begin{table}[htbp]",
             "  \\centering",
             (
-                "  \\caption{Stage 2 pooled six-fold circuit-grouped cross-validation forecast evaluation "
-                "(\\texttt{F1}--\\texttt{F6}, reusing Stage 1 \\texttt{F4}, $\\phi_{\\mathrm{mid}}=0.06$, "
-                "40 dry events) vs.\\ frozen \\texttt{M2\\_v1} and \\texttt{B0} "
-                "(2,000 paired race-then-stint draws).}"
+                "  \\caption{Six-fold circuit-grouped cross-validation forecast evaluation of "
+                "hierarchical \\texttt{M2} (\\texttt{F1}--\\texttt{F6}, $\\phi_{\\mathrm{mid}}=0.06$, "
+                "40 dry events, 23 circuits) vs.\\ frozen \\texttt{M2} and \\texttt{B0}. "
+                "Top post-hoc \\texttt{ex-F4} summary row reports the five newly added folds "
+                "(\\texttt{ex-F4}: \\texttt{F1},\\texttt{F2},\\texttt{F3},\\texttt{F5},\\texttt{F6}, "
+                "19 circuits, 33 races) excluding pilot fold \\texttt{F4}. Starred rows (*) report "
+                "two-stage circuit-then-stint 95\\% bootstrap CIs (2,000 draws); unstarred pooled "
+                "six-fold rows report 2,000 paired "
+                "race-then-stint draws (circuit-clustered pooled $H=5$ CIs: "
+                f"{_fmt_signed_pct(s2c_pool['vs_M2_v1']['rel_rmse_reduction'], 2)} "
+                f"[{_fmt_signed_pct(pl_m2_ci['ci95_low'], 2)}, "
+                f"{_fmt_signed_pct(pl_m2_ci['ci95_high'], 2)}] vs.\\ \\texttt{{M2}}, "
+                f"{_fmt_signed_pct(s2c_pool['vs_B0']['rel_rmse_reduction'], 2)} "
+                f"[{_fmt_signed_pct(pl_b0_ci['ci95_low'], 2)}, "
+                f"{_fmt_signed_pct(pl_b0_ci['ci95_high'], 2)}] vs.\\ \\texttt{{B0}}).}}"
             ),
             "  \\label{tab:stage2_pooled_forecasts}",
-            "  \\small",
-            "  \\setlength{\\tabcolsep}{4.0pt}",
-            "  \\begin{tabular}{rrrrrlrr}",
+            "  \\scriptsize",
+            "  \\setlength{\\tabcolsep}{1.3pt}",
+            "  \\begin{tabular*}{\\textwidth}{@{\\extracolsep{\\fill}}lrrrrlrl}",
             "    \\toprule",
-            "    $h$ & $n$ & Route A & CRPS & M2\\_v1 & vs.\\ M2\\_v1 Red.\\ (95\\% CI) & B0 & vs.\\ B0 \\\\",
+            (
+                "    Cohort / $H$ & $n$ & Hier.\\ M2 & CRPS & M2 & "
+                "vs.\\ M2 (95\\% CI) & B0 & vs.\\ B0 (95\\% CI) \\\\"
+            ),
             "    \\midrule",
             *st2_rows,
             "    \\bottomrule",
-            "  \\end{tabular}",
+            "  \\end{tabular*}",
             "\\end{table}%",
             "}",
             "",
             "\\newcommand{\\ApexTableStageTwoFoldAudit}{%",
-            "\\begin{table}[t]",
+            "\\begin{table}[htbp]",
             "  \\centering",
             (
-                "  \\caption{Per-fold Stage 2 circuit-grouped cross-validation gate audit across "
-                "\\texttt{F1}--\\texttt{F6} "
-                "(\\texttt{route\\_a\\_stage2\\_pooled\\_6fold\\_20261202/review.json}). "
-                "Folds selecting high learning rate ($0.1$) pass $h=5$ parity and \\texttt{HARD} usage "
-                "yet fail three Group A identifiability checks.}"
+                "  \\caption{Per-fold hierarchical \\texttt{M2} circuit-grouped cross-validation audit "
+                "across \\texttt{F1}--\\texttt{F6} (pooled six-fold CV; artifact mapping in "
+                "\\path{docs/publication.md}). Folds selecting high learning rate ($0.1$) pass "
+                "$H=5$ parity and \\texttt{HARD} usage yet fail three physical admissibility checks "
+                "(Adm.).}"
             ),
             "  \\label{tab:stage2_folds}",
             "  \\footnotesize",
-            "  \\setlength{\\tabcolsep}{3.5pt}",
+            "  \\setlength{\\tabcolsep}{3.2pt}",
             "  \\begin{tabular}{llrrrrrrrr}",
             "    \\toprule",
             (
-                "    Fold & LR & Grp A & Coll. & Sev.\\ $r$ & $h=5$ (s) & vs.\\ M2\\_v1 & vs.\\ B0 & "
-                "HARD & H4 $\\tau$ \\\\"
+                "    Fold & LR & Adm. & Coll. & Sev.\\ $r$ & $H=5$ (s) & vs.\\ M2 & vs.\\ B0 & "
+                "HARD & Rank $\\tau_K$ \\\\"
             ),
             "    \\midrule",
             *fold_rows,
@@ -1693,7 +2561,8 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
             f"    {label} & {r['n_strategies']:,} & {r['compile_s']:.3f} & "
             f"{r['warm_median_s'] * 1000.0:.{warm_digits}f} & {r['transfer_s'] * 1000.0:.3f} & "
             f"{r['end_to_end_jax_median_s'] * 1000.0:.2f} & {r['numpy_reference_s']:.3f} & "
-            f"{r['speedup_warm_vs_numpy']:.1f}x & {r['speedup_end_to_end_vs_numpy']:.1f}x \\\\"
+            f"{_fmt_speedup(r['speedup_warm_vs_numpy'])} & "
+            f"{_fmt_speedup(r['speedup_end_to_end_vs_numpy'])} \\\\"
         )
 
     h25 = metrics["holdout_2025"]
@@ -1702,12 +2571,17 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
     h25_nc = h25["forecasts_nonconsecutive"]
     h25_c6 = h25["forecasts_c6_only"]
 
-    def _fmt_paired_ci(paired_dict: Mapping[str, Any]) -> str:
+    def _fmt_paired_ci(paired_dict: Mapping[str, Any], *, suppress_small_n_ci: bool = False) -> str:
         red = _fmt_signed_pct(paired_dict["rel_rmse_reduction"], 2)
-        if paired_dict.get("ci_status") == "bootstrap_95":
+        n_races = paired_dict.get("n_races")
+        if paired_dict.get("ci_status") == "bootstrap_95" and not (
+            suppress_small_n_ci and n_races is not None and int(n_races) < 3
+        ):
             lo = _fmt_signed_pct(paired_dict["ci95_low"], 2)
             hi = _fmt_signed_pct(paired_dict["ci95_high"], 2)
             return f"{red} [{lo}, {hi}]"
+        if n_races is not None and int(n_races) == 2:
+            return f"{red} [n/a, 2 races]"
         return f"{red} [n/a, $<$2 races]"
 
     h25_fc_rows: list[str] = []
@@ -1731,9 +2605,9 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
     nc_h5 = h25_nc["horizons"]["5"]
     nc_pr5 = h25_nc["paired"]["5"]["R2_unit_vs_B0_unit"]
     h25_fc_rows.append(
-        f"    Nonconsec.\\ C1--C5 & 5 & {nc_h5['R2_unit']['n_forecasts']:,} & "
+        f"    Nonconsec.\\ C1--C5 (2 ev.) & 5 & {nc_h5['R2_unit']['n_forecasts']:,} & "
         f"{nc_h5['R2_unit']['rmse']:.3f} & {nc_h5['R2_h2']['rmse']:.3f} & "
-        f"{nc_h5['B0_unit']['rmse']:.3f} & {_fmt_paired_ci(nc_pr5)} \\\\"
+        f"{nc_h5['B0_unit']['rmse']:.3f} & {_fmt_paired_ci(nc_pr5, suppress_small_n_ci=True)} \\\\"
     )
     for h_str in ("1", "3"):
         c6h = h25_c6["horizons"][h_str]
@@ -1747,23 +2621,27 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
 
     h25_st_rows: list[str] = []
     strat_groups = [
-        ("Primary ($N=16$)", h25["strategy_primary"]["all_arms"]),
-        ("Clean 1/2-stop ($N=13$)", h25["strategy_primary"]["primary_clean_arms"]),
-        ("C6$\\rightarrow$C5 sens.\\ ($N=3$)", h25["strategy_c6"]["all_arms"]),
+        ("Primary ($N=16$)", h25["strategy_primary"]["all_arms"], sa_25_16),
+        ("Clean 1/2-stop ($N=13$)", h25["strategy_primary"]["primary_clean_arms"], sa_25_13),
+        ("C6$\\rightarrow$C5 sens.\\ ($N=3$)", h25["strategy_c6"]["all_arms"], sa_25_3),
     ]
     arm_labels = (
-        ("r2_unit_mean", "\\texttt{r2\\_unit\\_mean}"),
-        ("r2_h2_mean", "\\texttt{r2\\_h2\\_mean}"),
-        ("b0_unit_mean", "\\texttt{b0\\_unit\\_mean}"),
+        ("r2_unit_mean", "\\texttt{M2-unit} (mean)"),
+        ("r2_h2_mean", "\\texttt{M2-scaled} (mean)"),
+        ("b0_unit_mean", "\\texttt{B0-unit} (mean)"),
+        ("b0_h2_mean", "\\texttt{B0-scaled} (mean)"),
+        ("global_naive_midpoint", "Naive midpoint"),
     )
-    for g_idx, (cohort_label, arm_map) in enumerate(strat_groups):
+    for g_idx, (cohort_label, arm_map, audit_map) in enumerate(strat_groups):
         for a_idx, (arm_key, arm_label) in enumerate(arm_labels):
             row = arm_map[arm_key]
+            cm = audit_map[arm_key]["confusion"]
             lbl = cohort_label if a_idx == 0 else ""
             hard_s = "--" if row["hard_usage_rate"] is None else f"{row['hard_usage_rate'] * 100.0:.1f}"
             h25_st_rows.append(
                 f"    {lbl} & {arm_label} & {hard_s} & {row['gap_median_laps']:.2f} & "
-                f"{row['gap_mean_laps']:.2f} & {row['modal_stop_agreement_rate'] * 100.0:.1f} \\\\"
+                f"{row['gap_mean_laps']:.2f} & {row['modal_stop_agreement_rate'] * 100.0:.1f} & "
+                f"{cm['recall_2stop'] * 100.0:.1f} & {_fmt_num(cm['cohens_kappa'], 2)} \\\\"
             )
         if g_idx + 1 < len(strat_groups):
             h25_st_rows.append("    \\midrule")
@@ -1771,36 +2649,36 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
     parts.extend(
         [
             "\\newcommand{\\ApexTableBenchmarkTSixteen}{%",
-            "\\begin{table}[t]",
+            "\\begin{table}[htbp]",
             "  \\centering",
             (
-                "  \\caption{Hardware simulator throughput (\\texttt{T16}, Windows \\texttt{cpu:0} vs.\\ "
+                "  \\caption{Hardware simulator throughput benchmark (Windows \\texttt{cpu:0} vs.\\ "
                 f"WSL2 \\texttt{{cuda:0}} RTX 5060 float64, JAX \\texttt{{{t16_ver['jax']}}} vs.\\ "
-                f"NumPy \\texttt{{{t16_ver['numpy']}}}) on 30-member frozen \\texttt{{R2}} tables "
+                f"NumPy \\texttt{{{t16_ver['numpy']}}}) on 30-member frozen \\texttt{{M2}} tables "
                 f"(\\texttt{{2024\\_bahrain}}, $L={t16g['race_length']}$, {t16g['n_rollouts']} CRN rollouts, "
-                f"{t16g['warm_runs']} warm runs synced via \\texttt{{jax.block\\_until\\_ready}}; max "
-                "JAX--NumPy discrepancy $0.00\\,\\mathrm{s}$). Warm/E2E speedups compare against NumPy on "
-                "each host; Trans.(ms) is unvalidated due to host-buffer reuse in the D2H loop (E2E is "
-                "timed independently via \\texttt{simulate()}). Remote datacenter GPUs remain "
-                "\\texttt{NOT RUN}.}"
+                f"{t16g['warm_runs']} warm runs synced via \\path{{jax.block_until_ready}}; max "
+                "JAX--NumPy discrepancy $0.00\\,\\mathrm{s}$). Comp.\\ denotes JIT compile time; "
+                "warm/E2E speedups compare against NumPy within each OS environment (same laptop hardware); "
+                "*Trans.\\ (ms) is unvalidated due to host-buffer reuse in the D2H loop (E2E is timed "
+                "independently via \\texttt{simulate()}). Remote datacenter GPUs remain \\texttt{NOT RUN}.}"
             ),
             "  \\label{tab:t16_benchmark}",
-            "  \\footnotesize",
-            "  \\setlength{\\tabcolsep}{2.2pt}",
-            "  \\begin{tabular}{lrrrrrrrr}",
+            "  \\scriptsize",
+            "  \\setlength{\\tabcolsep}{2.0pt}",
+            "  \\begin{tabular*}{\\textwidth}{@{\\extracolsep{\\fill}}lrrrrrrrr}",
             "    \\toprule",
             (
-                "    Workload & Strat. & Comp.(s) & Warm(ms) & Trans.(ms) & "
-                "E2E(ms) & NumPy(s) & Warm Sp. & E2E Sp. \\\\"
+                "    Workload & Strat. & Comp.\\ (s) & Warm (ms) & Trans.\\ (ms)* & "
+                "E2E (ms) & NumPy (s) & Warm Sp. & E2E Sp. \\\\"
             ),
             "    \\midrule",
             _t16_tex_row("Global (CPU)", t16g, 2),
-            _t16_tex_row("Local O8 (CPU)", t16l, 2),
+            _t16_tex_row("Local window (CPU)", t16l, 2),
             "    \\midrule",
             _t16_tex_row("Global (RTX 5060)", t16gg, 3),
-            _t16_tex_row("Local O8 (RTX 5060)", t16gl, 3),
+            _t16_tex_row("Local window (RTX 5060)", t16gl, 3),
             "    \\bottomrule",
-            "  \\end{tabular}",
+            "  \\end{tabular*}",
             "\\end{table}%",
             "}",
             "",
@@ -1808,36 +2686,261 @@ def render_summary_tables_tex(metrics: Mapping[str, Any]) -> str:
             "\\begin{table}[t]",
             "  \\centering",
             (
-                "  \\caption{One-shot 2025 temporal holdout (\\texttt{T18}, pre-holdout commit "
+                "  \\caption{One-shot 2025 temporal holdout (pre-holdout commit "
                 f"\\texttt{{{h25['pre_holdout_git_commit'][:8]}}}, 20 eligible dry events of 24). "
                 "Top: conditional rolling forecasts (RMSE in s); primary C1--C5 excludes C6 stints "
-                "across all 20 dry events, while non-C6 events exclude the 4 C6-nominated races. "
+                "across all 20 dry events, while non-C6 events exclude the 4 C6-nominated races "
+                "(2-race subsets omit invalid bootstrap CIs). "
                 "Bottom: retrospective single-car strategy evaluation (256 rollouts); primary strategy "
-                "excludes the 4 C6-nominated events ($N=16$), and C6$\\rightarrow$C5 strategy excludes "
-                "\\texttt{2025\\_montreal} for unsupported 2023--2024 pit loss ($N=3$).}"
+                "excludes the 4 C6-nominated events ($N=16$: 10 actual 1-stop, 6 actual 2-stop), and "
+                "C6$\\rightarrow$C5 strategy excludes \\texttt{2025\\_montreal} for unsupported "
+                "2023--2024 pit loss ($N=3$). Actual stop count and first-stop lap take the modal count "
+                "and rounded median first stop of clean green 1/2-stop finishers (falling back to all "
+                "finishers with stops when $<3$ clean finishers exist); the clean subset ($N=13$) requires "
+                "supported pit loss, median stops in $[1,2]$, and $\\ge 5$ clean 1/2-stop finishers. "
+                "2S Rec.\\ and $\\kappa_{\\mathrm{C}}$ report 2-stop recall and "
+                "Cohen's $\\kappa_{\\mathrm{C}}$ against modal actual stops. Because the candidate grid "
+                "omits event-specific tyre-set caps (25-lap max at \\texttt{2025\\_lusail}) and "
+                "mandatory 2-stop rules "
+                "(\\texttt{2025\\_monaco}), ex-Lusail ($N=15$, 5 regular 2-stop races) 2S recall is 60.0\\% "
+                "(\\texttt{M2-unit}), 80.0\\% (\\texttt{M2-scaled}), 0.0\\% (\\texttt{B0-unit}), and "
+                "20.0\\% (\\texttt{B0-scaled}).}"
             ),
             "  \\label{tab:holdout_2025}",
-            "  \\footnotesize",
-            "  \\setlength{\\tabcolsep}{2.8pt}",
-            "  \\begin{tabular}{lrrrrrl}",
+            "  \\scriptsize",
+            (
+                "  \\vspace{2pt}\\noindent{\\scriptsize\\textbf{(a) Conditional rolling forecasts "
+                "(RMSE, s)}}\\par\\vspace{2pt}"
+            ),
+            "  \\setlength{\\tabcolsep}{1.5pt}",
+            "  \\begin{tabular*}{\\textwidth}{@{\\extracolsep{\\fill}}lrrrrrl}",
             "    \\toprule",
             (
-                "    Stratum & $h$ & $n$ & R2\\_unit & R2\\_h2 & B0\\_unit & "
-                "R2\\_unit vs.\\ B0\\_unit (95\\% CI) \\\\"
+                "    Stratum & $H$ & $n$ & \\texttt{M2-unit} & \\texttt{M2-scaled} & "
+                "\\texttt{B0-unit} & \\texttt{M2-unit} vs.\\ \\texttt{B0-unit} (95\\% CI) \\\\"
             ),
             "    \\midrule",
             *h25_fc_rows,
             "    \\bottomrule",
-            "  \\end{tabular}",
-            "  \\par\\vspace{4pt}",
-            "  \\setlength{\\tabcolsep}{3.5pt}",
-            "  \\begin{tabular}{llrrrr}",
+            "  \\end{tabular*}",
+            (
+                "  \\vspace{6pt}\\noindent{\\scriptsize\\textbf{(b) Retrospective single-car strategy "
+                "(256 rollouts)}}\\par\\vspace{2pt}"
+            ),
+            "  \\scriptsize",
+            "  \\setlength{\\tabcolsep}{1.6pt}",
+            "  \\begin{tabular*}{\\textwidth}{@{\\extracolsep{\\fill}}llrrrrrr}",
             "    \\toprule",
-            "    Strategy cohort ($N$) & Arm & HARD (\\%) & Med.\\ gap & Mean gap & Match (\\%) \\\\",
+            (
+                "    Strategy cohort ($N$) & Arm & HARD (\\%) & Med.\\ gap & "
+                "Mean gap & Match (\\%) & 2S Rec.\\ (\\%) & $\\kappa_{\\mathrm{C}}$ \\\\"
+            ),
             "    \\midrule",
             *h25_st_rows,
             "    \\bottomrule",
-            "  \\end{tabular}",
+            "  \\end{tabular*}",
+            "\\end{table}%",
+            "}",
+            "",
+        ]
+    )
+
+    def _unc_row(
+        label: str,
+        rmse_v: float,
+        mae_v: float,
+        dist: Mapping[str, Any],
+        ens_rms_s: float,
+        within_rms_s: float | None,
+        betw_rms_s: float | None,
+    ) -> str:
+        w_str = f"{within_rms_s:.3f}" if within_rms_s is not None else "--"
+        b_str = f"{betw_rms_s:.3f}" if betw_rms_s is not None else "--"
+        return (
+            f"    {label} & {rmse_v:.3f} & {mae_v:.3f} & {dist['crps']:.3f} & {dist['width_90']:.2f} & "
+            f"{dist['coverage_90'] * 100.0:.2f} & {dist['cov_90_abs_err'] * 100.0:.2f} & "
+            f"{ens_rms_s:.3f} & {w_str} & {b_str} \\\\"
+        )
+
+    r2u = h25u["R2_unit"]
+    r2h = h25u["R2_h2"]
+    b0u = h25u["B0_unit"]
+    swap = diag["holdout_2025_uncertainty"]["swapped_scale_sensitivity"]
+    sw_r2b0 = swap["r2_unit_mean_with_b0_sigma"]
+    sw_b0r2 = swap["b0_unit_mean_with_r2_unit_sigma"]
+    unc_rows = [
+        _unc_row(
+            "\\texttt{M2-unit} (Mixture)",
+            r2u["rmse"],
+            r2u["mae"],
+            r2u["mixture"],
+            r2u["variance_decomposition"]["total_rms"],
+            r2u["variance_decomposition"]["within_rms"],
+            r2u["variance_decomposition"]["between_rms"],
+        ),
+        _unc_row(
+            "\\texttt{M2-unit} (Matched Gauss.)",
+            r2u["rmse"],
+            r2u["mae"],
+            r2u["gaussian"],
+            r2u["variance_decomposition"]["total_rms"],
+            r2u["variance_decomposition"]["within_rms"],
+            r2u["variance_decomposition"]["between_rms"],
+        ),
+        _unc_row(
+            "\\texttt{M2-scaled} (Mixture)",
+            r2h["rmse"],
+            r2h["mae"],
+            r2h["mixture"],
+            r2h["variance_decomposition"]["total_rms"],
+            r2h["variance_decomposition"]["within_rms"],
+            r2h["variance_decomposition"]["between_rms"],
+        ),
+        _unc_row(
+            "\\texttt{M2-scaled} (Matched Gauss.)",
+            r2h["rmse"],
+            r2h["mae"],
+            r2h["gaussian"],
+            r2h["variance_decomposition"]["total_rms"],
+            r2h["variance_decomposition"]["within_rms"],
+            r2h["variance_decomposition"]["between_rms"],
+        ),
+        _unc_row(
+            "\\texttt{B0-unit} (Single Gauss.)",
+            b0u["rmse"],
+            b0u["mae"],
+            b0u["mixture"],
+            b0u["variance_decomposition"]["total_rms"],
+            b0u["variance_decomposition"]["within_rms"],
+            b0u["variance_decomposition"]["between_rms"],
+        ),
+        "    \\midrule",
+        _unc_row(
+            "\\texttt{M2-unit} mean + \\texttt{B0} $\\sigma$",
+            sw_r2b0["rmse"],
+            sw_r2b0["mae"],
+            sw_r2b0,
+            sw_r2b0["sigma_rms"],
+            None,
+            None,
+        ),
+        _unc_row(
+            "\\texttt{B0-unit} mean + \\texttt{M2} $\\sigma$",
+            sw_b0r2["rmse"],
+            sw_b0r2["mae"],
+            sw_b0r2,
+            sw_b0r2["sigma_rms"],
+            None,
+            None,
+        ),
+    ]
+
+    def _cm_row(cohort: str, arm_lbl: str, entry: Mapping[str, Any]) -> str:
+        cm = entry["confusion"]
+        return (
+            f"    {cohort} & {arm_lbl} & {cm['c11']} & {cm['c12']} & {cm['c21']} & {cm['c22']} & "
+            f"{cm['match_rate'] * 100.0:.1f} & {cm['recall_2stop'] * 100.0:.1f} & "
+            f"{cm['balanced_accuracy'] * 100.0:.1f} & {_fmt_num(cm['cohens_kappa'], 2)} \\\\"
+        )
+
+    cm_rows = [
+        _cm_row("Dev ($N=29$)", "M2 (assumed $\\Delta b=0.3$, raw)", sa_dev29["global_m2_v1_db_0.3_mean"]),
+        _cm_row("", "M2 (assumed $\\Delta b=0.3$ + PAVA)", sa_dev29["global_m2_pava_db_0.30_mean"]),
+        _cm_row("", "M2 (emp.\\ offsets, raw)", sa_dev29["global_m2_emp_unproj_mean"]),
+        _cm_row("", "M2 (emp.\\ + PAVA, mean)", sa_dev29["global_m2_emp_pava_mean"]),
+        _cm_row("", "M2 (emp.\\ + PAVA, p90)", sa_dev29["global_m2_emp_pava_p90"]),
+        _cm_row("", "Local M2 (emp.\\ + PAVA)", sa_dev29["local_m2_emp_pava_mean"]),
+        _cm_row("", "Always 1-stop (naive mid.)", sa_dev29["always_1_stop"]),
+        "    \\midrule",
+        _cm_row("Dev ($N=28$)", "M2 (emp.\\ + PAVA, matched)", sa_dev28["global_m2_emp_pava_mean"]),
+        _cm_row("", "B0 (emp.\\ + PAVA, matched)", sa_dev28["global_b0_emp_pava_mean"]),
+        "    \\midrule",
+        _cm_row("2025 ($N=16$)", "\\texttt{M2-unit} (mean)", sa_25_16["r2_unit_mean"]),
+        _cm_row("", "\\texttt{M2-scaled} (mean)", sa_25_16["r2_h2_mean"]),
+        _cm_row("", "\\texttt{B0-unit} (mean)", sa_25_16["b0_unit_mean"]),
+        _cm_row("", "\\texttt{B0-scaled} (mean)", sa_25_16["b0_h2_mean"]),
+        _cm_row("", "Always 1-stop (naive mid.)", sa_25_16["global_naive_midpoint"]),
+        "    \\midrule",
+        _cm_row("ex-Lus.\\ ($N=15$)", "\\texttt{M2-unit} (mean)", sa_25_15["r2_unit_mean"]),
+        _cm_row("", "\\texttt{M2-scaled} (mean)", sa_25_15["r2_h2_mean"]),
+        _cm_row("", "\\texttt{B0-unit} (mean)", sa_25_15["b0_unit_mean"]),
+        _cm_row("", "\\texttt{B0-scaled} (mean)", sa_25_15["b0_h2_mean"]),
+    ]
+
+    crps_d = h25u_pair["r2_unit_minus_b0_unit_crps"]
+    crps_h2d = h25u_pair["r2_h2_minus_r2_unit_crps"]
+    cov_d = h25u_pair["r2_unit_minus_b0_unit_cov90_pp"]
+    pit_r2u = r2u["pit_calibration"]
+    pit_r2h = r2h["pit_calibration"]
+    pit_b0u = b0u["pit_calibration"]
+
+    parts.extend(
+        [
+            "\\newcommand{\\ApexTableHoldoutUncertainty}{%",
+            "\\begin{table}[htbp]",
+            "  \\centering",
+            (
+                "  \\caption{Matched-distribution uncertainty audit ($H=5$, $n=7{,}086$) and "
+                "stop-count confusion breakdown (zero-fit post-hoc audit). "
+                "Top: mixture, moment-matched single-Gaussian, and swapped-scale CRPS scores alongside "
+                "law-of-total-variance components ($\\sigma_{\\mathrm{within}}^2 + "
+                "\\sigma_{\\mathrm{betw.}}^2 = \\sigma_{\\mathrm{ens}}^2$); $\\sigma$ columns report RMS "
+                "across origins and $|\\Delta_{90}| = |\\mathrm{cov}_{90}-90\\%|$. "
+                f"Paired 2025 $H=5$ CRPS difference (2,000 race-then-stint draws) is "
+                f"{_fmt_signed_num(crps_d['diff_mean'], 3)}\\,s "
+                f"[{_fmt_signed_num(crps_d['ci95_low'], 3)}, {_fmt_signed_num(crps_d['ci95_high'], 3)}] "
+                f"for \\texttt{{M2-unit}} minus \\texttt{{B0-unit}} "
+                f"(Cov-90 diff {_fmt_signed_num(cov_d['diff_mean'], 2)}\\,pp "
+                f"[{_fmt_signed_num(cov_d['ci95_low'], 2)}, {_fmt_signed_num(cov_d['ci95_high'], 2)}]) and "
+                f"{_fmt_signed_num(crps_h2d['diff_mean'], 3)}\\,s "
+                f"[{_fmt_signed_num(crps_h2d['ci95_low'], 3)}, {_fmt_signed_num(crps_h2d['ci95_high'], 3)}] "
+                "for \\texttt{M2-scaled} minus \\texttt{M2-unit}; 10-bin PIT tail (outer 20\\%) / "
+                "central-40\\% "
+                f"shares confirm hump-shaped overdispersion ({pit_r2u['tail_bin_share'] * 100.0:.1f}\\% / "
+                f"{pit_r2u['central_40_share'] * 100.0:.1f}\\% for \\texttt{{M2-unit}}, "
+                f"{pit_r2h['tail_bin_share'] * 100.0:.1f}\\% / {pit_r2h['central_40_share'] * 100.0:.1f}\\% "
+                f"for \\texttt{{M2-scaled}}, {pit_b0u['tail_bin_share'] * 100.0:.1f}\\% / "
+                f"{pit_b0u['central_40_share'] * 100.0:.1f}\\% for \\texttt{{B0-unit}}). "
+                "Bottom: 1-stop vs.\\ 2-stop confusion across Dev ($N=29$, matched $N=28$), "
+                "all 2025 ($N=16$), and ex-Lusail ($N=15$, removing 25-lap stint cap).}"
+            ),
+            "  \\label{tab:holdout_uncertainty}",
+            "  \\scriptsize",
+            (
+                "  \\vspace{2pt}\\noindent{\\scriptsize\\textbf{(a) Frozen 2025 $H=5$ uncertainty, "
+                "swapped-scale, \\& calibration audit ($n=7{,}086$)}}\\par\\vspace{2pt}"
+            ),
+            "  \\setlength{\\tabcolsep}{0.9pt}",
+            "  \\begin{tabular*}{\\textwidth}{@{\\extracolsep{\\fill}}lrrrrrrrrr}",
+            "    \\toprule",
+            (
+                "    Model (Dist.) & \\shortstack{RMSE\\\\(s)} & \\shortstack{MAE\\\\(s)} & "
+                "\\shortstack{CRPS\\\\(s)} & \\shortstack{W90\\\\(s)} & "
+                "\\shortstack{Cov-90\\\\(\\%)} & \\shortstack{$|\\Delta_{90}|$\\\\(pp)} & "
+                "\\shortstack{$\\sigma_{\\mathrm{ens}}$\\\\(s)} & "
+                "\\shortstack{$\\sigma_{\\mathrm{within}}$\\\\(s)} & "
+                "\\shortstack{$\\sigma_{\\mathrm{betw.}}$\\\\(s)} \\\\"
+            ),
+            "    \\midrule",
+            *unc_rows,
+            "    \\bottomrule",
+            "  \\end{tabular*}",
+            (
+                "  \\vspace{6pt}\\noindent{\\scriptsize\\textbf{(b) Stop-count confusion counts "
+                "\\& agreement}}\\par\\vspace{2pt}"
+            ),
+            "  \\setlength{\\tabcolsep}{0.9pt}",
+            "  \\begin{tabular*}{\\textwidth}{@{\\extracolsep{\\fill}}llrrrrrrrr}",
+            "    \\toprule",
+            (
+                "    Cohort ($N$) & Arm & 1S$\\rightarrow$1S & 1S$\\rightarrow$2S & "
+                "2S$\\rightarrow$1S & 2S$\\rightarrow$2S & Match (\\%) & 2S Rec.\\ (\\%) & "
+                "Bal.\\ Acc.\\ (\\%) & $\\kappa_{\\mathrm{C}}$ \\\\"
+            ),
+            "    \\midrule",
+            *cm_rows,
+            "    \\bottomrule",
+            "  \\end{tabular*}",
             "\\end{table}%",
             "}",
             "",

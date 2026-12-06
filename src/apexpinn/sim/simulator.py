@@ -25,6 +25,7 @@ class RaceConfig:
     use_lap_noise: bool = True
     deterministic_pit_loss: bool = False
     expected_model_hash: str | None = None
+    expected_table_config_hash: str | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.race_length, bool) or self.race_length < 2:
@@ -163,6 +164,8 @@ def simulate(
     """Evaluate all candidate strategies across n_rollouts with shared common random numbers."""
     if race.expected_model_hash is not None:
         tables.verify_hash(race.expected_model_hash)
+    if race.expected_table_config_hash is not None:
+        tables.verify_table_config_hash(race.expected_table_config_hash)
     if strategies.race_length != race.race_length:
         raise ValueError(
             f"strategy race_length {strategies.race_length} != RaceConfig race_length {race.race_length}"

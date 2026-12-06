@@ -65,6 +65,7 @@ class DegTables:
     model_hash: str
     zero_anchored: bool = True
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    table_config_hash: str | None = None
 
     def __post_init__(self) -> None:
         vals = np.asarray(self.values_s, dtype=np.float64)
@@ -96,6 +97,14 @@ class DegTables:
         if self.model_hash != expected_hash:
             raise ValueError(
                 f"DegTables model_hash mismatch: got {self.model_hash!r}, expected {expected_hash!r}"
+            )
+
+    def verify_table_config_hash(self, expected_hash: str) -> None:
+        """Enforce inference calibration/severity table configuration hash equality before simulation."""
+        if not self.table_config_hash or self.table_config_hash != expected_hash:
+            raise ValueError(
+                "DegTables table_config_hash mismatch: "
+                f"got {self.table_config_hash!r}, expected {expected_hash!r}"
             )
 
 
@@ -388,6 +397,20 @@ def build_race_tables_from_m2(
         if noise_mode == "calibrated_h5"
         else np.zeros(len(predictor.models), dtype=np.float64)
     )
+    table_config_hash = identity(
+        {
+            "model": "M2",
+            "model_hash": str(predictor.model_hash),
+            "race_length": int(race_length),
+            "compound_names": list(c_names),
+            "compound_offsets_s": list(offsets),
+            "monotone_project": bool(monotone_project),
+            "severity_scale": float(scale),
+            "noise_mode": str(noise_mode),
+            "q_value": float(q_value),
+            "zero_anchored": bool(predictor.zero_anchor),
+        }
+    )
     return DegTables(
         values_s=values,
         member_noise_s=noise,
@@ -395,6 +418,7 @@ def build_race_tables_from_m2(
         compound_offsets_s=offsets,
         model_hash=predictor.model_hash,
         zero_anchored=bool(predictor.zero_anchor),
+        table_config_hash=table_config_hash,
         metadata={
             "model": "M2",
             "q_value": float(q_value),
@@ -436,13 +460,28 @@ def build_race_tables_from_b0(
         else np.zeros(1, dtype=np.float64)
     )
     hashes = b0_fold_params.get("model_hashes") or ["b0_recovered"]
+    model_hash = str(hashes[0])
+    table_config_hash = identity(
+        {
+            "model": "B0",
+            "model_hash": model_hash,
+            "race_length": int(race_length),
+            "compound_names": list(c_names),
+            "compound_offsets_s": list(offsets),
+            "monotone_project": bool(monotone_project),
+            "severity_scale": float(scale),
+            "noise_mode": str(noise_mode),
+            "slopes_s_per_lap": list(slopes),
+        }
+    )
     return DegTables(
         values_s=values,
         member_noise_s=noise,
         compound_names=c_names,
         compound_offsets_s=offsets,
-        model_hash=str(hashes[0]),
+        model_hash=model_hash,
         zero_anchored=True,
+        table_config_hash=table_config_hash,
         metadata={
             "model": "B0",
             "slopes_s_per_lap": slopes,

@@ -6,9 +6,7 @@ Built with **Python 3.12, JAX, Equinox, Diffrax and Optax**.
 The research question: can a model with thermal and wear dynamics improve forecasts over simpler
 statistical and machine-learning baselines when only public race data is available?
 
-**Current stage:** forecasting experiments and artifact verification. The synthetic study and real-data
-baseline evaluation are complete in their declared scopes. Real-data physics evaluation is partial;
-predictor freezing, pit-strategy simulation and a public model/data release remain pending.
+**Current stage:** synthetic identifiability (`S1`), 2023--2024 development benchmarks (`B0`--`B3`, `M2`, prospective `m2_route_a/v1`), zero-fit `R2` (`T14`) 30-member predictor freeze, JAX pit-strategy simulator (`T15`/`T16` CPU + WSL2 RTX 5060 float64 benchmarks), and one-shot 2025 temporal holdout evaluation (`T18`, `20/24` eligible dry races) are complete in their recorded scopes; public release remains staged locally without a Git push or Hugging Face upload. Full-dev hierarchical training (`T14` Branch 2 `all_dev`), datacenter GPU timing, `R2_unit` 2025 rank-stability resampling, and top-$k$/regret diagnostics remain `NOT RUN`.
 
 ## Workflow
 
@@ -19,8 +17,8 @@ flowchart LR
     B --> D[PINN M1 / ODE M2]
     C --> E[Held-out forecast evaluation]
     D --> E
-    E --> F[Checkpoints, reports and provenance]
-    F -. Planned .-> G[Frozen predictor and pit strategy]
+    E --> F[Zero-fit R2 freeze & JAX simulator]
+    F --> G[One-shot 2025 holdout T18]
 ```
 
 - **Data:** compare versioned lap-eligibility and anchoring rules on matched forecast origins.
@@ -39,10 +37,9 @@ flowchart LR
 | Synthetic identifiability study | Complete and frozen; unfavorable outcomes retained | [Identifiability report](reports/s1_identifiability.md) |
 | Development data pipeline | Accepted in its recorded scope | [Data report](reports/data_report.md) |
 | Real B0-B3 benchmark | PASS | [Baseline evaluation](reports/eval_baselines.md) |
-| Real-data physics forecasts | Six-fold M2/mid review complete; other comparisons remain partial | [Current status](docs/status.md) |
-| Clean calibration extension | Separate completed F3 pilot, not a replacement for original runs | [Method declaration](docs/calibration_clean_v1.md) |
-| Frozen predictor, simulator and temporal holdout | Pending | [Remaining work](docs/status.md#remaining-work) |
-| GitHub and Hugging Face release | Preparation only | [Publication plan](docs/publication.md) |
+| Development physics & Route A review | 6-fold `M2/mid`, pooled `m2_route_a/v1` (`HOLD_FOR_USER_REVIEW`), `P2 = R2` | [Consolidated evidence](reports/forecast_evidence_v1.md) |
+| Zero-fit `R2` freeze, `T16` simulator & `T18` 2025 holdout | Complete (CPU + WSL2 RTX 5060 benchmark; 2025 holdout `20/24` dry, zero fit); remote datacenter GPUs & `R2_unit` rank resampling `NOT RUN` | [Simulator benchmark](reports/benchmark.md), [2025 holdout](reports/holdout_2025.md) |
+| GitHub and Hugging Face release | Local manifest & allowlist verified (`paper/` excluded from branch history pending preprint DOI; `docs/publication.md` serves as the Scientific-to-Implementation Mapping Layer); zero push/upload | [Publication plan & Mapping Layer](docs/publication.md) |
 
 ![Partial F1-F3 forecast comparison](reports/figures/review_20261107_v1/03_original_accuracy.png)
 

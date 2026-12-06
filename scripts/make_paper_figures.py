@@ -10,6 +10,7 @@ import matplotlib
 import numpy as np
 from matplotlib.gridspec import GridSpec
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Patch
+from matplotlib.ticker import NullFormatter, NullLocator, ScalarFormatter
 
 from apexpinn.cloud.artifacts import digest, write_json
 from apexpinn.eval.paper_artifacts import collect_paper_metrics
@@ -79,15 +80,32 @@ def plot_fig1_s1_and_g1(metrics: dict, out_dir: Path) -> dict[str, str]:
     w = 0.36
     ax1.bar(x - w / 2, m1_pct, width=w, color=PALETTE["red_main"], label="M1 collocation")
     ax1.bar(x + w / 2, m2_pct, width=w, color=PALETTE["blue_main"], label="M2 Diffrax ODE")
-    ax1.axhline(15.0, color=PALETTE["gray_dark"], linestyle="--", linewidth=0.8, label=r"O6 $\rho$ tol (15%)")
+    ax1.plot(
+        [-0.45, 2.45],
+        [15.0, 15.0],
+        color=PALETTE["gray_dark"],
+        linestyle="--",
+        linewidth=0.95,
+        label=r"$\rho$ tol. (15%)",
+        zorder=4,
+    )
+    ax1.plot(
+        [2.55, 5.45],
+        [25.0, 25.0],
+        color=PALETTE["amber"],
+        linestyle="-.",
+        linewidth=0.95,
+        label=r"$k$ tol. (25%)",
+        zorder=4,
+    )
     ax1.set_yscale("log")
-    ax1.set_ylim(0.08, 4500.0)
+    ax1.set_ylim(0.08, 6500.0)
     ax1.set_xticks(x)
     ax1.set_xticklabels(labels)
     ax1.set_ylabel("|Relative error| (%, log)")
-    ax1.set_title("(a) Synthetic S1b recovery (0.05 s, seed 0)")
+    ax1.set_title("(a) Synthetic recovery (0.05 s, seed 0)")
     ax1.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
-    ax1.legend(frameon=False, loc="upper right", ncol=2, columnspacing=0.8, handlelength=1.4)
+    ax1.legend(frameon=False, loc="upper right", ncol=2, fontsize=6.6, columnspacing=0.8, handlelength=1.4)
 
     # Panel B: Real G1 phi_mid forecast RMSE across horizons
     horizons = [1, 3, 5, 10]
@@ -102,13 +120,38 @@ def plot_fig1_s1_and_g1(metrics: dict, out_dir: Path) -> dict[str, str]:
         ax2.plot(horizons, ys, color=color, marker=marker, markersize=4.0, linewidth=1.4, label=model)
 
     ax2.set_yscale("log")
-    ax2.set_ylim(0.68, 9.5)
+    ax2.set_ylim(0.68, 9.8)
+    ax2.set_yticks([0.7, 1.0, 1.5, 2.0, 3.0, 5.0, 7.0])
+    y_fmt = ScalarFormatter()
+    y_fmt.set_scientific(False)
+    ax2.yaxis.set_major_formatter(y_fmt)
+    ax2.yaxis.set_minor_locator(NullLocator())
+    ax2.yaxis.set_minor_formatter(NullFormatter())
     ax2.set_xticks(horizons)
-    ax2.set_xlabel("Forecast horizon h (laps)")
+    ax2.set_xlabel("Forecast horizon H (laps)")
     ax2.set_ylabel("Pooled 6-fold RMSE (s, log)")
-    ax2.set_title(r"(b) Real G1 baselines ($\phi_{\mathrm{mid}}$, 40 events)")
+    ax2.set_title(r"(b) Development baselines ($\phi_{\mathrm{mid}}$, 40 events)")
     ax2.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
     ax2.legend(frameon=False, loc="upper left", ncol=2)
+
+    ax_ins = ax2.inset_axes([0.55, 0.33, 0.43, 0.27])
+    for model, color, marker in (
+        ("B0", PALETTE["gray_dark"], "o"),
+        ("B3", PALETTE["blue_main"], "s"),
+        ("B1", PALETTE["green_main"], "^"),
+    ):
+        ys = [float(g1_scores[model][str(h)]["rmse"]) for h in horizons]
+        ax_ins.plot(horizons, ys, color=color, marker=marker, markersize=2.8, linewidth=1.15)
+    ax_ins.set_facecolor("white")
+    ax_ins.set_xlim(0.4, 10.6)
+    ax_ins.set_ylim(0.72, 1.35)
+    ax_ins.set_xticks(horizons)
+    ax_ins.set_yticks([0.8, 1.0, 1.2])
+    ax_ins.tick_params(labelsize=5.8, length=2.0, pad=1.2)
+    ax_ins.set_title("Linear zoom: B0, B3, B1", fontsize=5.8, pad=1.8)
+    ax_ins.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
+    ax_ins.spines["top"].set_visible(False)
+    ax_ins.spines["right"].set_visible(False)
 
     fig.tight_layout(pad=0.8)
     return _save_dual(fig, out_dir, "fig1_s1_identifiability")
@@ -120,35 +163,56 @@ def plot_fig2_route_a_strategy(metrics: dict, out_dir: Path) -> dict[str, str]:
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(5.6, 2.55))
 
     arms = metrics["route_a"]["arms"]
+    obs_maj_hard_pct = (
+        float(
+            metrics["posthoc_diagnostics"]["observed_hard_usage"]["dev_primary_29"][
+                "majority_hard_races_rate"
+            ]
+        )
+        * 100.0
+    )
     arm_keys = [
-        ("global_m2_v1_db_0.3_mean", "M2 v1\n(db=0.3)", PALETTE["red_main"]),
+        ("global_m2_v1_db_0.3_mean", "M2\n(db=0.3)", PALETTE["red_main"]),
         ("global_m2_emp_pava_mean", "M2 emp.\n+PAVA", PALETTE["blue_main"]),
         ("global_m2_emp_pava_p90", "M2 emp.\nPAVA p90", PALETTE["green_main"]),
-        ("global_b0_emp_pava_mean", "B0 emp.\n+PAVA", PALETTE["gray_mid"]),
+        ("global_b0_emp_pava_mean", "B0 emp.\n+PAVA\n(N=28)", PALETTE["gray_mid"]),
     ]
     xs = np.arange(len(arm_keys))
     hard_pct = [float(arms[k]["hard_usage_rate"]) * 100.0 for k, _, _ in arm_keys]
     colors = [c for _, _, c in arm_keys]
-    bars = ax1.bar(xs, hard_pct, width=0.56, color=colors)
+    bars = ax1.bar(xs, hard_pct, width=0.56, color=colors, zorder=3)
+    ax1.axhline(
+        obs_maj_hard_pct,
+        color=PALETTE["gray_dark"],
+        linestyle="--",
+        linewidth=0.95,
+        label=f"Obs. maj. HARD: {obs_maj_hard_pct:.1f}%",
+        zorder=2,
+    )
     for bar, val in zip(bars, hard_pct, strict=True):
+        label_y = obs_maj_hard_pct + 2.2 if 0 <= obs_maj_hard_pct - val < 10 else val + 2.2
         ax1.text(
             bar.get_x() + bar.get_width() / 2.0,
-            val + 2.0,
+            label_y,
             f"{val:.1f}%",
             ha="center",
             va="bottom",
             fontsize=7.0,
+            bbox=dict(boxstyle="square,pad=0.05", facecolor="white", edgecolor="none", alpha=0.92),
+            zorder=6,
         )
-    ax1.set_ylim(0.0, 114.0)
+    ax1.set_ylim(0.0, 120.0)
+    ax1.set_yticks([0, 20, 40, 60, 80, 100])
     ax1.set_xticks(xs)
     ax1.set_xticklabels([lbl for _, lbl, _ in arm_keys])
     ax1.set_ylabel("HARD tire recommended (%)")
-    ax1.set_title("(a) HARD compound restoration (N=29 / 28)")
+    ax1.set_title("(a) HARD compound restoration (N=29)")
     ax1.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
+    ax1.legend(frameon=False, loc="upper left", fontsize=6.4, handlelength=1.8)
 
     h4 = metrics["route_a"]["h4"]
     h4_specs = [
-        ("Single\nM2 boot.", h4["global_boot_m2_single1_point"], PALETTE["red_main"]),
+        ("Det. single\nM2", h4["global_boot_m2_single1_point"], PALETTE["red_main"]),
         ("Ens-5 M2\nmean boot.", h4["global_boot_m2_ens5_mean"], PALETTE["blue_main"]),
         ("Ens-5 M2\np90 boot.", h4["global_boot_m2_ens5_p90"], PALETTE["green_main"]),
         ("Ens-5 M2\npit shift", h4["global_pit_shift_m2_ens_mean"], PALETTE["gray_dark"]),
@@ -157,8 +221,8 @@ def plot_fig2_route_a_strategy(metrics: dict, out_dir: Path) -> dict[str, str]:
     means = [float(row["mean_tau"]) for _, row, _ in h4_specs]
     mins = [float(row["min_tau"]) for _, row, _ in h4_specs]
     c2 = [c for _, _, c in h4_specs]
-    ax2.bar(x2, means, width=0.55, color=c2, alpha=0.9, label="Mean tau")
-    ax2.scatter(
+    ax2.bar(x2, means, width=0.55, color=c2, alpha=0.9)
+    min_sc = ax2.scatter(
         x2,
         mins,
         color=PALETTE["amber"],
@@ -166,95 +230,130 @@ def plot_fig2_route_a_strategy(metrics: dict, out_dir: Path) -> dict[str, str]:
         linewidth=0.5,
         zorder=5,
         s=26,
-        label="Min tau",
+        label=r"Min $\tau_K$",
     )
     for idx, m_val in enumerate(means):
-        ax2.text(idx, m_val + 0.012, f"{m_val:.3f}", ha="center", va="bottom", fontsize=6.8)
-    ax2.set_ylim(0.48, 1.18)
+        ax2.text(idx, m_val + 0.015, f"{m_val:.3f}", ha="center", va="bottom", fontsize=6.8)
+    ax2.set_ylim(0.0, 1.24)
+    ax2.set_yticks([0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
     ax2.set_xticks(x2)
     ax2.set_xticklabels([lbl for lbl, _, _ in h4_specs])
-    ax2.set_ylabel(r"Kendall rank correlation $\tau$")
-    ax2.set_title("(b) H4 strategy rank stability (N=29)")
+    ax2.set_ylabel(r"Kendall rank correlation $\tau_K$")
+    ax2.set_title("(b) Strategy rank stability (N=29)")
     ax2.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
-    ax2.legend(frameon=False, loc="upper left", ncol=2, columnspacing=0.8)
+    p_mean = Patch(facecolor="#9CA3AF", edgecolor="none", label=r"Mean $\tau_K$")
+    ax2.legend(handles=[p_mean, min_sc], frameon=False, loc="upper left", ncol=2, columnspacing=0.8)
 
     fig.tight_layout(pad=0.8)
     return _save_dual(fig, out_dir, "fig2_strategy_route_a")
 
 
 def plot_fig3_stage2_loco_pooled(metrics: dict, out_dir: Path) -> dict[str, str]:
-    """Plot Stage 2 per-fold & pooled h=5 RMSE reductions and pooled strategy trade-offs."""
+    """Plot Stage 2 per-fold & pooled H=5 RMSE reductions and pooled strategy trade-offs."""
     _configure_style()
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(5.6, 2.65))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(5.6, 2.95))
 
     st2 = metrics["stage2_pooled"]
+    s2c = metrics["posthoc_diagnostics"]["stage2_circuit_bootstrap"]
+    ex_f4 = s2c["ex_f4"]
+    pooled_c = s2c["pooled_6fold"]
+    ra_h4 = metrics["route_a"]["h4"]["global_boot_m2_ens5_mean"]
+    if int(metrics["route_a"]["primary_events"]) != int(st2["n_primary_events"]):
+        raise ValueError("Route A and Stage 2 primary event counts must match for panel (b)")
     per_fold = st2["per_fold"]
-    pooled_m2 = st2["horizons"]["5"]["references"]["M2_v1"]
-    pooled_b0 = st2["horizons"]["5"]["references"]["B0"]
 
-    labels = [row["fold"] for row in per_fold] + ["Pooled\n(6)"]
+    ex_m2 = ex_f4["vs_M2_v1"]
+    pl_m2 = pooled_c["vs_M2_v1"]
+    ex_b0 = ex_f4["vs_B0"]
+    pl_b0 = pooled_c["vs_B0"]
+
+    labels = [row["fold"] for row in per_fold] + ["Ex-F4\n(5)", "Pooled\n(6)"]
     m2_est = [float(row["h5_vs_m2_v1"]["rel_rmse_reduction"]) * 100.0 for row in per_fold] + [
-        float(pooled_m2["rel_rmse_reduction"]) * 100.0
+        float(ex_m2["rel_rmse_reduction"]) * 100.0,
+        float(pl_m2["rel_rmse_reduction"]) * 100.0,
     ]
     m2_lo = [float(row["h5_vs_m2_v1"]["ci95_low"]) * 100.0 for row in per_fold] + [
-        float(pooled_m2["ci95_low"]) * 100.0
+        float(ex_m2["circuit_then_stint"]["ci95_low"]) * 100.0,
+        float(pl_m2["circuit_then_stint"]["ci95_low"]) * 100.0,
     ]
     m2_hi = [float(row["h5_vs_m2_v1"]["ci95_high"]) * 100.0 for row in per_fold] + [
-        float(pooled_m2["ci95_high"]) * 100.0
+        float(ex_m2["circuit_then_stint"]["ci95_high"]) * 100.0,
+        float(pl_m2["circuit_then_stint"]["ci95_high"]) * 100.0,
     ]
     b0_est = [float(row["h5_vs_b0"]["rel_rmse_reduction"]) * 100.0 for row in per_fold] + [
-        float(pooled_b0["rel_rmse_reduction"]) * 100.0
+        float(ex_b0["rel_rmse_reduction"]) * 100.0,
+        float(pl_b0["rel_rmse_reduction"]) * 100.0,
     ]
-    is_high_lr = [float(row["learning_rate"]) >= 0.01 for row in per_fold] + [False]
+    is_high_lr = [float(row["learning_rate"]) >= 0.01 for row in per_fold] + [False, False]
+    is_summary = [False] * len(per_fold) + [True, True]
 
-    x = np.arange(len(labels))
+    x = np.array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.25, 7.65])
     ax1.axvspan(3.55, 5.45, color="#FBEAEA", alpha=0.65, zorder=0, label="High-LR (0.1) collapse")
+    ax1.axvline(5.6, color=PALETTE["gray_mid"], linestyle=":", linewidth=0.85, zorder=1)
     ax1.axhline(0.0, color=PALETTE["gray_dark"], linestyle="-", linewidth=0.75, zorder=1)
     ax1.axhline(-2.0, color=PALETTE["amber"], linestyle="--", linewidth=0.85, zorder=1, label="Gate -2%")
 
     for idx in range(len(labels)):
         err = [[max(0.0, m2_est[idx] - m2_lo[idx])], [max(0.0, m2_hi[idx] - m2_est[idx])]]
-        color = PALETTE["red_main"] if is_high_lr[idx] else PALETTE["blue_main"]
-        marker = "s" if is_high_lr[idx] else ("D" if idx == len(labels) - 1 else "o")
+        if is_summary[idx]:
+            color = PALETTE["green_main"]
+            marker = "D"
+            lbl = "Summary (circuit CI)" if idx == len(per_fold) else None
+        elif is_high_lr[idx]:
+            color = PALETTE["red_main"]
+            marker = "s"
+            lbl = "Fold LR=0.1 (race CI)" if idx == 4 else None
+        else:
+            color = PALETTE["blue_main"]
+            marker = "o"
+            lbl = "Fold low-LR (race CI)" if idx == 0 else None
         ax1.errorbar(
-            x[idx] - 0.12,
+            x[idx] - 0.13,
             m2_est[idx],
             yerr=err,
             fmt=marker,
             color=color,
             ecolor=color,
             elinewidth=1.0,
-            capsize=2.5,
-            markersize=4.2,
+            capsize=2.3,
+            markersize=4.0,
             zorder=4,
-            label="vs M2_v1 (low-LR)" if idx == 0 else ("vs M2_v1 (lr=0.1)" if idx == 4 else None),
+            label=lbl,
         )
     ax1.scatter(
         x + 0.14,
         b0_est,
         marker="^",
-        s=26,
+        s=24,
         color=PALETTE["gray_dark"],
         zorder=4,
-        label="vs B0 mean",
+        label="vs B0 (point est.)",
     )
     ax1.set_xticks(x)
-    ax1.set_xticklabels(labels)
-    ax1.set_ylim(-31.5, 27.5)
-    ax1.set_ylabel("h=5 RMSE reduction (%, 95% CI)")
-    ax1.set_title("(a) Stage 2 h=5 parity by fold & LR regime")
+    ax1.set_xticklabels(labels, fontsize=5.8)
+    ax1.set_xlim(-0.6, 8.3)
+    ax1.set_ylim(-29.0, 27.5)
+    ax1.set_ylabel("H=5 RMSE reduction (%)")
+    ax1.set_title("(a) Hier. M2 H=5 parity: folds vs summaries", pad=34)
     ax1.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
-    ax1.legend(frameon=False, loc="lower left", fontsize=6.0, ncol=2, columnspacing=0.6)
+    ax1.legend(
+        frameon=False,
+        loc="lower center",
+        bbox_to_anchor=(0.48, 1.01),
+        fontsize=5.2,
+        ncol=2,
+        columnspacing=0.55,
+        handletextpad=0.3,
+    )
 
     arms = [
-        ("M2 v1\n(db=0.3)", st2["v1_mean"], st2["h4_v1"], PALETTE["red_main"]),
-        ("M2 emp.\n+PAVA", st2["pava_mean"], None, PALETTE["green_main"]),
-        ("Route A\nraw", st2["raw_mean"], st2["h4_raw"], PALETTE["blue_main"]),
+        ("M2\n(db=0.3)", st2["v1_mean"], st2["h4_v1"]["global_boot_m2_ens5_mean"], PALETTE["red_main"]),
+        ("M2 emp.\n+PAVA", st2["pava_mean"], ra_h4, PALETTE["green_main"]),
+        ("Hier. M2\nraw", st2["raw_mean"], st2["h4_raw"]["global_boot_m2_ens5_mean"], PALETTE["blue_main"]),
     ]
-    bar_x = np.array([0.0 - 0.17, 1.0, 2.0 - 0.17])
+    bar_x = np.arange(len(arms), dtype=float) - 0.17
     hard_vals = [float(a["hard_usage_rate"]) * 100.0 for _, a, _, _ in arms]
     bars = ax2.bar(bar_x, hard_vals, width=0.34, color=[c for _, _, _, c in arms])
-    ax2.bar([], [], color=PALETTE["blue_soft"], label="HARD (%)")
     for bar, val in zip(bars, hard_vals, strict=True):
         ax2.text(
             bar.get_x() + bar.get_width() / 2.0,
@@ -264,51 +363,58 @@ def plot_fig3_stage2_loco_pooled(metrics: dict, out_dir: Path) -> dict[str, str]
             va="bottom",
             fontsize=6.5,
         )
-    ax2.set_ylim(0.0, 126.0)
+    ax2.set_ylim(0.0, 114.0)
+    ax2.set_yticks([0, 20, 40, 60, 80, 100])
     ax2.set_xticks(np.arange(len(arms)))
     ax2.set_xticklabels([lbl for lbl, _, _, _ in arms])
     ax2.set_ylabel("HARD compound usage (%)")
 
     ax2_r = ax2.twinx()
     ax2_r.spines["top"].set_visible(False)
-    tau_x = [0, 2]
-    tau_means = [
-        float(st2["h4_v1"]["global_boot_m2_ens5_mean"]["mean_tau"]) * 100.0,
-        float(st2["h4_raw"]["global_boot_m2_ens5_mean"]["mean_tau"]) * 100.0,
-    ]
-    tau_mins = [
-        float(st2["h4_v1"]["global_boot_m2_ens5_mean"]["min_tau"]) * 100.0,
-        float(st2["h4_raw"]["global_boot_m2_ens5_mean"]["min_tau"]) * 100.0,
-    ]
+    tau_x = np.arange(len(arms), dtype=float) + 0.18
+    tau_means = [float(h4_row["mean_tau"]) for _, _, h4_row, _ in arms]
+    tau_mins = [float(h4_row["min_tau"]) for _, _, h4_row, _ in arms]
     ax2_r.scatter(
-        [idx + 0.18 for idx in tau_x],
+        tau_x,
         tau_means,
         color=PALETTE["gray_dark"],
         marker="o",
-        s=34,
+        s=32,
         zorder=5,
-        label=r"H4 boot mean $\tau$ (x100)",
+        label=r"Boot mean $\tau_K$",
     )
     ax2_r.scatter(
-        [idx + 0.18 for idx in tau_x],
+        tau_x,
         tau_mins,
         color=PALETTE["amber"],
         edgecolor="black",
         linewidth=0.5,
         marker="v",
-        s=30,
+        s=28,
         zorder=5,
-        label=r"H4 boot min $\tau$ (x100)",
+        label=r"Boot min $\tau_K$",
     )
-    ax2_r.set_ylim(55.0, 112.0)
-    ax2_r.set_ylabel(r"H4 Kendall $\tau$ (x100)")
-    ax2.set_title("(b) Pooled Stage 2 strategy (N=29)")
+    ax2_r.set_ylim(0.55, 1.08)
+    ax2_r.set_yticks([0.6, 0.7, 0.8, 0.9, 1.0])
+    ax2_r.tick_params(axis="y", direction="in", length=3)
+    ax2_r.set_ylabel(r"Kendall $\tau_K$")
+    ax2.set_title("(b) Pooled 6-fold strategy (N=29)", pad=34)
     ax2.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
-    h_l, l_l = ax2.get_legend_handles_labels()
+    p_hard = Patch(facecolor="#9CA3AF", edgecolor="none", label="HARD (%)")
     h_r, l_r = ax2_r.get_legend_handles_labels()
-    ax2.legend(h_l + h_r, l_l + l_r, frameon=False, loc="upper left", fontsize=6.0)
+    ax2.legend(
+        [p_hard, *h_r],
+        ["HARD (%)", *l_r],
+        frameon=False,
+        loc="lower center",
+        bbox_to_anchor=(0.50, 1.01),
+        fontsize=5.6,
+        ncol=2,
+        columnspacing=0.6,
+        handletextpad=0.35,
+    )
 
-    fig.tight_layout(pad=0.8)
+    fig.subplots_adjust(left=0.10, right=0.90, top=0.76, bottom=0.14, wspace=0.40)
     return _save_dual(fig, out_dir, "fig3_stage2_loco_pooled")
 
 
@@ -318,6 +424,14 @@ def plot_fig4_route_a_factorial(metrics: dict, out_dir: Path) -> dict[str, str]:
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(5.6, 2.75))
 
     arms = metrics["route_a"]["arms"]
+    obs_maj_hard_pct = (
+        float(
+            metrics["posthoc_diagnostics"]["observed_hard_usage"]["dev_primary_29"][
+                "majority_hard_races_rate"
+            ]
+        )
+        * 100.0
+    )
     n_primary = int(metrics["route_a"]["primary_events"])
     raw_keys = ("global_m2_v1_db_0.3_mean", "global_m2_emp_unproj_mean")
     pava_keys = ("global_m2_pava_db_0.30_mean", "global_m2_emp_pava_mean")
@@ -342,7 +456,7 @@ def plot_fig4_route_a_factorial(metrics: dict, out_dir: Path) -> dict[str, str]:
         edgecolor="black",
         linewidth=0.8,
         zorder=3,
-        label="Raw (unprojected)",
+        label="Raw (bars)",
     )
     b1_pava = ax1.bar(
         x + width / 2,
@@ -353,19 +467,58 @@ def plot_fig4_route_a_factorial(metrics: dict, out_dir: Path) -> dict[str, str]:
         linewidth=0.8,
         hatch="///",
         zorder=3,
-        label="PAVA monotone",
+        label="+PAVA (hatched)",
+    )
+    ax1.axhline(
+        obs_maj_hard_pct,
+        color=PALETTE["gray_dark"],
+        linestyle="--",
+        linewidth=0.95,
+        zorder=2,
+    )
+    ax1.text(
+        -0.42,
+        obs_maj_hard_pct - 2.0,
+        f"Obs. maj. HARD: {obs_maj_hard_pct:.1f}%",
+        ha="left",
+        va="top",
+        fontsize=6.1,
+        color=PALETTE["gray_dark"],
+        bbox=dict(boxstyle="square,pad=0.06", facecolor="white", edgecolor="none", alpha=0.92),
+        zorder=6,
     )
     for bars, vals in ((b1_raw, raw_hard), (b1_pava, pava_hard)):
         for bar, val in zip(bars, vals, strict=True):
-            ax1.text(
-                bar.get_x() + bar.get_width() / 2.0,
-                val + 2.2,
-                f"{val:.1f}%",
-                ha="center",
-                va="bottom",
-                fontsize=7.0,
-            )
-    ax1.set_ylim(0.0, 108.0)
+            if 0 <= obs_maj_hard_pct - val < 10:
+                ax1.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    val - 3.8,
+                    f"{val:.1f}%",
+                    ha="center",
+                    va="top",
+                    fontsize=7.0,
+                    fontweight="bold",
+                    color="white",
+                    bbox=dict(
+                        boxstyle="square,pad=0.06",
+                        facecolor=bar.get_facecolor(),
+                        edgecolor="none",
+                        alpha=1.0,
+                    ),
+                    zorder=6,
+                )
+            else:
+                ax1.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    val + 2.2,
+                    f"{val:.1f}%",
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.0,
+                    bbox=dict(boxstyle="square,pad=0.05", facecolor="white", edgecolor="none", alpha=0.92),
+                    zorder=6,
+                )
+    ax1.set_ylim(0.0, 114.0)
     ax1.set_xticks(x)
     ax1.set_xticklabels(x_labels)
     ax1.set_ylabel("HARD tire recommended (%)")
@@ -400,20 +553,24 @@ def plot_fig4_route_a_factorial(metrics: dict, out_dir: Path) -> dict[str, str]:
         marker="D",
         s=26,
         zorder=5,
-        label="Median gap",
+        label="Median (diamond)",
     )
     for bars, vals, meds in ((b2_raw, raw_gap, raw_med), (b2_pava, pava_gap, pava_med)):
         for bar, val, med in zip(bars, vals, meds, strict=True):
-            label_y = max(val, med) + 0.45
+            label_y = min(val * 0.55, med - 1.2)
             ax2.text(
                 bar.get_x() + bar.get_width() / 2.0,
                 label_y,
                 f"{val:.2f}",
                 ha="center",
-                va="bottom",
-                fontsize=7.0,
+                va="center",
+                fontsize=6.8,
+                fontweight="bold",
+                color="#1E2530",
+                bbox=dict(boxstyle="round,pad=0.14", facecolor="white", edgecolor="none", alpha=0.92),
+                zorder=4,
             )
-    ax2.set_ylim(0.0, 12.6)
+    ax2.set_ylim(0.0, 11.8)
     ax2.set_xticks(x)
     ax2.set_xticklabels(x_labels)
     ax2.set_ylabel("First-stop deviation (laps)")
@@ -506,24 +663,24 @@ def _draw_box(
 def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
     """Plot full-width Figure 1 overview: schematic + frozen 2025 & Dev Route A evidence."""
     _configure_style()
-    fig = plt.figure(figsize=(5.6, 5.95))
+    fig = plt.figure(figsize=(5.6, 5.25))
     gs = GridSpec(
         3,
         2,
         figure=fig,
-        height_ratios=[1.36, 1.48, 1.32],
-        hspace=0.45,
-        wspace=0.35,
+        height_ratios=[1.34, 1.48, 1.32],
+        hspace=0.54,
+        wspace=0.36,
     )
 
     # Panel (a): Full-width explanatory schematic (inputs -> latent ODE -> separated branches)
     ax_a = fig.add_subplot(gs[0, :])
     ax_a.set_xlim(0.0, 100.0)
-    ax_a.set_ylim(0.5, 41.5)
+    ax_a.set_ylim(1.0, 39.0)
     ax_a.axis("off")
     ax_a.text(
         0.0,
-        40.2,
+        37.6,
         "(a) Supported public inputs, two-state ODE, and separated evaluation pathways",
         ha="left",
         va="center",
@@ -535,56 +692,58 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
     _draw_box(
         ax_a,
         0.4,
-        6.2,
+        5.2,
         25.8,
-        30.4,
+        29.6,
         "Public Telemetry",
         [
-            r"Lap times $t^{\mathrm{lap}}$ (fuel-corrected)",
+            r"Fuel-adj. lap time $y_{s,i}$",
             r"Compound $c \in \{\mathrm{C1..C5}\}$",
             r"Accel. proxy $q$ (train-scaled)",
-            r"Past-only history ($k \leq t_0$)",
+            r"Past-only history ($i \leq t_0$)",
             r"Unobserved: $T_{\mathrm{bulk}}$, wear",
         ],
         header_color=PALETTE["gray_dark"],
         face_color="#FFFFFF",
         edge_color=PALETTE["gray_mid"],
+        header_h=5.2,
     )
 
     _draw_box(
         ax_a,
         30.4,
-        6.2,
+        5.2,
         30.8,
-        30.4,
+        29.6,
         "Latent Thermal-Wear ODE (M2)",
         [
             r"$\mathrm{d}h/\mathrm{d}\tau = k_c(q - h)$, $h(0){=}w(0){=}0$",
             r"$\mathrm{d}w/\mathrm{d}\tau = \rho_c(1 + \kappa\,\mathrm{ReLU}(h - h_{\mathrm{opt},c}))$",
             r"$\hat{y}_s = b_s + \gamma_c(h - h_{\mathrm{opt},c})^2 + w$",
-            "Dev: circuit-grouped folds (40 races)",
-            "2025 frozen: 30-mem R2_unit / R2_h2",
+            "Dev: 6-fold CV (40 races)",
+            "2025 frozen: 30-mem unit / sev.-scaled",
         ],
         header_color=PALETTE["blue_main"],
         face_color="#FFFFFF",
         edge_color="#A5ADB0",
+        header_h=5.2,
     )
 
     _draw_box(
         ax_a,
         66.8,
-        22.3,
+        20.8,
         32.8,
-        14.3,
+        14.0,
         "Past-Only Rolling Forecasts",
         [
             "Raw anchored member shapes (no PAVA)",
-            "2025 C1-C5: 20 dry races, n=7,086 (h=5)",
+            "2025 C1-C5: 20 dry races, n=7,086 (H=5)",
         ],
         header_color=PALETTE["blue_soft"],
         face_color="#FFFFFF",
         edge_color="#A5ADB0",
-        header_h=4.6,
+        header_h=4.5,
         body_fontsize=5.85,
         header_fontsize=6.35,
     )
@@ -592,34 +751,34 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
     _draw_box(
         ax_a,
         66.8,
-        6.2,
+        5.2,
         32.8,
-        14.3,
+        14.0,
         "Retrospective Strategy Sim.",
         [
             "Emp. offsets + PAVA tables (256 CRN)",
-            "Dev N=29 | 2025 N=16 (H4 on R2_h2)",
+            "Dev N=29 | 2025 N=16 (rank stab. M2-scaled)",
         ],
         header_color=PALETTE["green_main"],
         face_color="#FFFFFF",
         edge_color="#A5ADB0",
-        header_h=4.6,
+        header_h=4.5,
         body_fontsize=5.85,
         header_fontsize=6.35,
     )
 
     arrow_kw = dict(arrowstyle="-|>,head_length=3.5,head_width=2.0", color="#41494D", lw=0.95, zorder=5)
-    ax_a.add_patch(FancyArrowPatch((26.5, 21.4), (30.1, 21.4), **arrow_kw))
-    ax_a.plot([61.5, 64.0], [21.4, 21.4], color="#41494D", lw=0.95, zorder=5)
-    ax_a.plot([64.0, 64.0], [13.3, 29.5], color="#41494D", lw=0.95, zorder=5)
-    ax_a.add_patch(FancyArrowPatch((64.0, 29.5), (66.5, 29.5), **arrow_kw))
-    ax_a.add_patch(FancyArrowPatch((64.0, 13.3), (66.5, 13.3), **arrow_kw))
+    ax_a.add_patch(FancyArrowPatch((26.5, 20.0), (30.1, 20.0), **arrow_kw))
+    ax_a.plot([61.5, 64.0], [20.0, 20.0], color="#41494D", lw=0.95, zorder=5)
+    ax_a.plot([64.0, 64.0], [12.2, 27.8], color="#41494D", lw=0.95, zorder=5)
+    ax_a.add_patch(FancyArrowPatch((64.0, 27.8), (66.5, 27.8), **arrow_kw))
+    ax_a.add_patch(FancyArrowPatch((64.0, 12.2), (66.5, 12.2), **arrow_kw))
 
     ax_a.text(
         50.0,
-        2.2,
+        2.4,
         (
-            "Cohorts differ by branch (Dev 2023-24 vs. frozen 2025; R2_unit vs. R2_h2); "
+            "Cohorts differ by branch (Dev 2023-24 vs. frozen 2025; unit vs. sev.-scaled); "
             "arrows show workflow paths, not one sample."
         ),
         ha="center",
@@ -635,9 +794,9 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
     h5 = h25["forecasts_primary"]["horizons"]["5"]
     paired_h5 = h25["forecasts_primary"]["paired"]["5"]
     models_b = [
-        ("B0_unit", "B0_unit", PALETTE["gray_dark"]),
-        ("R2_unit", "R2_unit", PALETTE["blue_main"]),
-        ("R2_h2", "R2_h2", PALETTE["amber"]),
+        ("B0_unit", "B0-unit", PALETTE["gray_dark"]),
+        ("R2_unit", "M2-unit", PALETTE["blue_main"]),
+        ("R2_h2", "M2-scaled", PALETTE["amber"]),
     ]
     xb = np.arange(len(models_b))
     wb = 0.34
@@ -692,21 +851,21 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
     ]
     ax_b.set_xticks(xb)
     ax_b.set_xticklabels(xlabels_b, fontsize=6.4)
-    ax_b.set_ylim(0.0, 1.14)
+    ax_b.set_ylim(0.0, 1.28)
     ax_b.set_ylabel("Error / CRPS (s)", fontsize=7.8)
     n_h5 = int(h5["R2_unit"]["n_forecasts"])
     n_ev = int(h5["R2_unit"]["n_events"])
     ax_b.set_title(
-        f"(b) 2025 h=5 forecasts ({n_ev} races, n={n_h5:,})",
+        f"(b) 2025 H=5 forecasts ({n_ev} races, n={n_h5:,})",
         fontsize=8.0,
         fontweight="bold",
         pad=5,
     )
     ax_b.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
 
-    p_rmse = Patch(facecolor="#94A3B8", edgecolor="black", linewidth=0.75, label="RMSE (solid)")
+    p_rmse = Patch(facecolor="#9CA3AF", edgecolor="black", linewidth=0.75, label="RMSE (solid)")
     p_crps = Patch(
-        facecolor="#CBD5E1",
+        facecolor="#D1D5DB",
         edgecolor="black",
         linewidth=0.75,
         hatch="///",
@@ -724,9 +883,9 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
     r2_vs_b0 = paired_h5["R2_unit_vs_B0_unit"]
     ax_b.text(
         0.5,
-        0.825,
+        0.79,
         (
-            f"R2_unit vs B0_unit: {r2_vs_b0['rel_rmse_reduction'] * 100:+.2f}% "
+            f"M2-unit vs B0-unit: {r2_vs_b0['rel_rmse_reduction'] * 100:+.2f}% "
             f"[{r2_vs_b0['ci95_low'] * 100:+.2f}, {r2_vs_b0['ci95_high'] * 100:+.2f}]%"
         ),
         transform=ax_b.transAxes,
@@ -740,16 +899,42 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
     # Panel (c): Dev 2023-24 Route A same-cohort calibration (N=29)
     ax_c = fig.add_subplot(gs[1, 1])
     arms = metrics["route_a"]["arms"]
+    obs_maj_hard_pct = (
+        float(
+            metrics["posthoc_diagnostics"]["observed_hard_usage"]["dev_primary_29"][
+                "majority_hard_races_rate"
+            ]
+        )
+        * 100.0
+    )
     n_dev = int(metrics["route_a"]["primary_events"])
     cal_specs = [
-        ("global_m2_v1_db_0.3_mean", "Assumed\nraw", PALETTE["gray_mid"], ""),
-        ("global_m2_pava_db_0.30_mean", "Assumed\n+PAVA", PALETTE["gray_mid"], "///"),
+        ("global_m2_v1_db_0.3_mean", "Assumed\nraw", PALETTE["amber"], ""),
+        ("global_m2_pava_db_0.30_mean", "Assumed\n+PAVA", PALETTE["amber"], "///"),
         ("global_m2_emp_unproj_mean", "Emp.\nraw", PALETTE["blue_main"], ""),
         ("global_m2_emp_pava_mean", "Emp.\n+PAVA", PALETTE["blue_main"], "///"),
     ]
     xc = np.arange(len(cal_specs))
     hard_vals = [float(arms[k]["hard_usage_rate"]) * 100.0 for k, _, _, _ in cal_specs]
     match_vals = [float(arms[k]["modal_stop_agreement_rate"]) * 100.0 for k, _, _, _ in cal_specs]
+    ax_c.axhline(
+        obs_maj_hard_pct,
+        color=PALETTE["gray_dark"],
+        linestyle="--",
+        linewidth=0.95,
+        zorder=2,
+    )
+    ax_c.text(
+        -0.42,
+        obs_maj_hard_pct - 2.2,
+        f"Obs. maj. HARD: {obs_maj_hard_pct:.1f}%",
+        ha="left",
+        va="top",
+        fontsize=5.6,
+        color=PALETTE["gray_dark"],
+        bbox=dict(boxstyle="square,pad=0.06", facecolor="white", edgecolor="none", alpha=0.92),
+        zorder=6,
+    )
     for idx, (_, _, col, hatch) in enumerate(cal_specs):
         ax_c.bar(
             xc[idx],
@@ -761,14 +946,34 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
             hatch=hatch,
             zorder=3,
         )
+        if 0 <= obs_maj_hard_pct - hard_vals[idx] < 10:
+            ax_c.text(
+                xc[idx],
+                hard_vals[idx] - 4.0,
+                f"{hard_vals[idx]:.1f}%",
+                ha="center",
+                va="top",
+                fontsize=6.4,
+                fontweight="bold",
+                color="white",
+                bbox=dict(boxstyle="square,pad=0.06", facecolor=col, edgecolor="none", alpha=1.0),
+                zorder=6,
+            )
+            continue
+        if abs(hard_vals[idx] - match_vals[idx]) < 7.0:
+            text_y = max(hard_vals[idx], match_vals[idx]) + 5.2
+        else:
+            text_y = hard_vals[idx] + 2.4
         ax_c.text(
             xc[idx],
-            hard_vals[idx] + 2.4,
+            text_y,
             f"{hard_vals[idx]:.1f}%",
             ha="center",
             va="bottom",
             fontsize=6.4,
             fontweight="bold" if idx in (0, 3) else "normal",
+            bbox=dict(boxstyle="square,pad=0.05", facecolor="white", edgecolor="none", alpha=0.92),
+            zorder=6,
         )
     (match_line,) = ax_c.plot(
         xc,
@@ -784,10 +989,13 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
         zorder=5,
         label=f"Stop match ({match_vals[0]:.1f}%)",
     )
-    p_hard = Patch(facecolor="#94A3B8", edgecolor="black", linewidth=0.75, label="HARD % (bars)")
+    p_raw = Patch(facecolor="white", edgecolor="black", linewidth=0.75, label="Raw (solid)")
+    p_pava = Patch(facecolor="white", edgecolor="black", linewidth=0.75, hatch="///", label="+PAVA (///)")
+    p_ass = Patch(facecolor=PALETTE["amber"], edgecolor="black", linewidth=0.75, label="Assumed")
+    p_emp = Patch(facecolor=PALETTE["blue_main"], edgecolor="black", linewidth=0.75, label="Empirical")
     ax_c.set_xticks(xc)
     ax_c.set_xticklabels([lbl for _, lbl, _, _ in cal_specs], fontsize=6.6)
-    ax_c.set_ylim(0.0, 118.0)
+    ax_c.set_ylim(0.0, 134.0)
     ax_c.set_ylabel("Rate across races (%)", fontsize=7.8)
     ax_c.set_title(
         f"(c) Dev 2023-24 calibration (N={n_dev})",
@@ -797,13 +1005,14 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
     )
     ax_c.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
     ax_c.legend(
-        handles=[p_hard, match_line],
+        handles=[p_raw, p_pava, p_ass, p_emp, match_line],
         frameon=False,
         loc="upper left",
-        ncol=1,
-        fontsize=5.95,
-        handlelength=1.5,
-        labelspacing=0.25,
+        ncol=2,
+        fontsize=5.55,
+        columnspacing=0.65,
+        handlelength=1.25,
+        labelspacing=0.22,
     )
 
     # Panel (d): Frozen 2025 paired first-stop gap differences (95% CI)
@@ -813,9 +1022,9 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
     p_cln = sp["paired_primary_clean"]["r2_unit_vs_b0_unit"]
     p_h2 = sp["paired_all"]["r2_h2_vs_r2_unit"]
     forest_rows = [
-        ("R2_unit - B0_unit\nPrimary (N=16)", p_all, PALETTE["blue_main"], "o"),
-        ("R2_unit - B0_unit\nClean (N=13)", p_cln, PALETTE["blue_soft"], "s"),
-        ("R2_h2 - R2_unit\nPrimary (N=16)", p_h2, PALETTE["amber"], "^"),
+        ("M2-unit - B0-unit\nPrimary (N=16)", p_all, PALETTE["blue_main"], "o"),
+        ("M2-unit - B0-unit\nClean (N=13)", p_cln, PALETTE["blue_soft"], "s"),
+        ("M2-scaled - M2-unit\nPrimary (N=16)", p_h2, PALETTE["amber"], "^"),
     ]
     yd = np.arange(len(forest_rows))[::-1]
     ax_d.axvline(0.0, color=PALETTE["gray_dark"], linestyle="--", linewidth=0.9, zorder=1)
@@ -823,7 +1032,8 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
         est = float(row["gap_diff_mean_laps"])
         lo = float(row["gap_diff_ci95_low"])
         hi = float(row["gap_diff_ci95_high"])
-        hi_str = f"{hi:+.3f}" if abs(hi) < 0.14 else f"{hi:+.2f}"
+        hi_rounded = round(hi, 2)
+        hi_str = f"{hi:+.3f}" if (hi_rounded == 0.0 and hi < 0.0) else f"{hi_rounded:+.2f}"
         ax_d.errorbar(
             est,
             y_pos,
@@ -838,15 +1048,16 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
             markeredgewidth=0.5,
             zorder=4,
         )
+        text_x = max(est, 1.35) if est > 0 else est
         ax_d.text(
-            est,
+            text_x,
             y_pos + 0.25,
             f"{est:+.2f} [{lo:+.2f}, {hi_str}]",
             ha="center",
             va="bottom",
             fontsize=6.0,
             color="#1E2530",
-            bbox=dict(boxstyle="square,pad=0.06", facecolor="white", edgecolor="none", alpha=0.90),
+            bbox=dict(boxstyle="round,pad=0.14", facecolor="white", edgecolor="none", alpha=1.0),
             zorder=5,
         )
     ax_d.set_yticks(yd)
@@ -867,8 +1078,9 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
     h4_25 = sp["h4_all"]
     diag = h25["diagnostics"]
     e_specs = [
-        ("Single-mem.\nboot.", h4_25["global_boot_r2_single1_point"], PALETTE["red_main"]),
+        ("Det.\nsingle-mem.", h4_25["global_boot_r2_single1_point"], PALETTE["red_main"]),
         ("30-mem. Ens.\nboot. (mean)", h4_25["global_boot_r2_ens30_mean"], PALETTE["blue_main"]),
+        ("30-mem. Ens.\nboot. (p90)", h4_25["global_boot_r2_ens30_p90"], PALETTE["blue_soft"]),
         ("30-mem. Ens.\npit-loss shift", h4_25["global_pit_shift_r2_h2_mean"], PALETTE["green_main"]),
     ]
     xe = np.arange(len(e_specs))
@@ -894,22 +1106,24 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
         marker="D",
         s=24,
         zorder=5,
-        label=r"Min $\tau$",
+        label=r"Min $\tau_K$",
     )
     for idx, m_val in enumerate(e_means):
-        ax_e.text(idx, m_val + 0.015, f"{m_val:.3f}", ha="center", va="bottom", fontsize=6.4)
+        top_y = max(m_val, e_mins[idx]) + 0.042
+        ax_e.text(idx, top_y, f"{m_val:.3f}", ha="center", va="bottom", fontsize=6.2)
     ax_e.set_xticks(xe)
-    ax_e.set_xticklabels([lbl for lbl, _, _ in e_specs], fontsize=6.4)
-    ax_e.set_ylim(0.0, 1.16)
-    ax_e.set_ylabel(r"Kendall $\tau$ (R2_h2)", fontsize=7.8)
+    ax_e.set_xticklabels([lbl for lbl, _, _ in e_specs], fontsize=5.3)
+    ax_e.set_ylim(0.0, 1.28)
+    ax_e.set_yticks([0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
+    ax_e.set_ylabel(r"Kendall $\tau_K$ (M2-scaled)", fontsize=7.8)
     ax_e.set_title(
-        "(e) 2025 R2_h2 stability (N=16)",
+        "(e) 2025 M2-scaled stability (N=16)",
         fontsize=8.0,
         fontweight="bold",
         pad=5,
     )
     ax_e.grid(axis="y", linestyle=":", alpha=0.35, zorder=0)
-    p_mean = Patch(facecolor="#94A3B8", edgecolor="black", linewidth=0.75, label=r"Mean $\tau$")
+    p_mean = Patch(facecolor="#9CA3AF", edgecolor="black", linewidth=0.75, label=r"Mean $\tau_K$")
     ax_e.legend(
         handles=[p_mean, min_sc],
         frameon=False,
@@ -924,18 +1138,20 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
     tot_w = int(diag["r2_h2_mean_vs_p90_total"])
     ax_e.text(
         0.5,
-        0.09,
+        -0.31,
         f"Mean vs p90: {diff_w}/{tot_w} winner flips ({diff_s}/{tot_w} stops)",
         transform=ax_e.transAxes,
         ha="center",
-        va="center",
-        fontsize=5.8,
+        va="top",
+        fontsize=5.75,
         color="#41494D",
         bbox=dict(boxstyle="round,pad=0.22", facecolor="#FAFAF9", edgecolor="#B8B9B8", lw=0.65),
         zorder=6,
     )
 
-    fig.subplots_adjust(left=0.10, right=0.985, top=0.965, bottom=0.085)
+    fig.subplots_adjust(left=0.10, right=0.985, top=0.965, bottom=0.115)
+    pos_a = ax_a.get_position()
+    ax_a.set_position([-0.035, pos_a.y0, 1.020, pos_a.height])
     return _save_dual(fig, out_dir, "fig_overview_pipeline")
 
 
@@ -967,7 +1183,9 @@ def build_paper_figures(repo_root: Path, out_dir: Path | None = None) -> dict[st
                 "print-safe diagonal hatching (///), multi-panel composite Figure 1 (fig_overview_pipeline) "
                 "pairing a flat vector workflow schematic with explicitly cohort-separated frozen 2025 "
                 "and Dev Route A evidence panels, dedicated top shared legend for fig4, paired 95% "
-                "bootstrap CIs, and vector PDF (for pdflatex inclusion, fonttype 42) paired with 300 dpi "
+                "bootstrap CIs vs M2_v1 and B0 point estimates in Figure 3a, HARD labels clear of the "
+                "observed benchmark line, and vector PDF "
+                "(for pdflatex inclusion, fonttype 42) paired with 300 dpi "
                 "PNG and editable SVG (svg.fonttype='none')."
             ),
         },

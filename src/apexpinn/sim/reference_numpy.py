@@ -23,6 +23,8 @@ def simulate_numpy(
     """Reference CPU Python-loop rollout matching simulate() arithmetic without JAX."""
     if race.expected_model_hash is not None:
         tables.verify_hash(race.expected_model_hash)
+    if race.expected_table_config_hash is not None:
+        tables.verify_table_config_hash(race.expected_table_config_hash)
     if strategies.race_length != race.race_length:
         raise ValueError("strategy race_length does not match RaceConfig race_length")
     if tables.values_s.shape[2] < race.race_length:

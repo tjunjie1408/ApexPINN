@@ -67,6 +67,12 @@ def build_paper(paper_dir: Path, *, timeout_s: int = 180) -> dict[str, object]:
     _run_step(pdflatex_cmd, paper_dir, timeout_s=timeout_s)
 
     log_path = paper_dir / "main.log"
+    for _ in range(2):
+        if not log_path.is_file():
+            break
+        if "Label(s) may have changed" not in log_path.read_text(encoding="utf-8", errors="replace"):
+            break
+        _run_step(pdflatex_cmd, paper_dir, timeout_s=timeout_s)
     blg_path = paper_dir / "main.blg"
     issues = _scan_logs(log_path, blg_path)
     if issues:
@@ -78,13 +84,27 @@ def build_paper(paper_dir: Path, *, timeout_s: int = 180) -> dict[str, object]:
         raise RuntimeError(f"missing or empty PDF output: {pdf_path}")
 
     version = subprocess.run(["pdflatex", "--version"], capture_output=True, text=True, check=True)
+    repo_root = paper_dir.parent
+    git_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True)
+    git_status = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=repo_root, capture_output=True, text=True
+    )
+    source_git_commit = (
+        git_head.stdout.strip() if git_head.returncode == 0 and git_head.stdout.strip() else "unknown"
+    )
+    source_git_dirty = bool(git_status.returncode == 0 and git_status.stdout.strip())
+    rel_pdf_path = (
+        pdf_path.relative_to(repo_root).as_posix() if pdf_path.is_relative_to(repo_root) else pdf_path.name
+    )
     receipt: dict[str, object] = {
         "schema": "apexpinn.paper_build_receipt/v1",
         "compiler": version.stdout.splitlines()[0].strip() if version.stdout else "pdflatex",
-        "pdf_path": pdf_path.as_posix(),
+        "pdf_path": rel_pdf_path,
         "pdf_bytes": pdf_path.stat().st_size,
         "pdf_sha256": digest(pdf_path),
         "synctex_present": synctex_path.is_file() and synctex_path.stat().st_size > 0,
+        "source_git_commit": source_git_commit,
+        "source_git_dirty": source_git_dirty,
         "unresolved_issues": [],
     }
     generated_dir = paper_dir / "generated"

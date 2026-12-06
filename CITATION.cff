@@ -5,6 +5,7 @@ type: software
 authors:
   - family-names: Teo
     given-names: Jun Jie
+    orcid: "https://orcid.org/0009-0002-0632-4834"
 repository-code: "https://github.com/tjunjie1408/ApexPINN"
 license: MIT
 keywords:
