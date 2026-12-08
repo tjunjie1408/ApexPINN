@@ -172,14 +172,59 @@ def test_release_allowlist_blocks_raw_f1_data_and_private_docs() -> None:
         "paper/generated/build_receipt.json",
         "paper/main.pdf",
         "paper/main.log",
+        "models/x.eqx",
+        "checkpoints/m.ckpt",
+        "weights/a.pt",
+        "weights/b.pth",
+        "weights/c.safetensors",
+        "archive/out.zip",
+        "archive/out.tar.gz",
+        "archive/out.tgz",
+        "archive/out.7z",
+        "archive/out.rar",
+        "configs/id_rsa",
+        "configs/id_ed25519",
+        "configs/credentials.json",
+        "configs/token.json",
+        "configs/client_secret_123.json",
+        "configs/.envrc",
     ]
     leak_violations = validate_release_candidate_paths(leak_and_ephemera_paths, manifest)
     assert len(leak_violations) == len(leak_and_ephemera_paths), leak_violations
 
+    assert validate_release_candidate_paths([".gitattributes"], manifest, target="github_code") == []
+    assert (
+        len(
+            validate_release_candidate_paths(
+                [
+                    "experiments/g0_development_20261103/acceptance.json",
+                    "experiments/g1_real_20261103/review.json",
+                    "data/reviews/m2_mid_sixfold_20261112_final_v1/review.json",
+                ],
+                manifest,
+                target="github_code",
+            )
+        )
+        == 3
+    )
+    assert (
+        validate_release_candidate_paths(
+            [
+                "experiments/g0_development_20261103/acceptance.json",
+                "experiments/g1_real_20261103/review.json",
+                "data/reviews/m2_mid_sixfold_20261112_final_v1/review.json",
+            ],
+            manifest,
+            target="huggingface_dataset",
+        )
+        == []
+    )
+
     import subprocess
 
-    tracked = subprocess.check_output(["git", "ls-files"], cwd=REPO_ROOT, text=True).splitlines()
-    assert validate_release_candidate_paths(tracked, manifest, target="github_code") == []
+    if (REPO_ROOT / ".git").exists():
+        tracked = subprocess.check_output(["git", "ls-files"], cwd=REPO_ROOT, text=True).splitlines()
+        assert validate_release_candidate_paths(tracked, manifest, target="github_code") == []
     hf_inputs = [rel.as_posix() for rel in INPUT_RELATIVE_PATHS.values()]
     assert validate_release_candidate_paths(hf_inputs, manifest, target="huggingface_dataset") == []
 
@@ -391,17 +436,24 @@ def test_posthoc_diagnostics_zero_raw_rows_and_schema() -> None:
     assert diag["stage2_circuit_bootstrap"]["max_reconcile_diff"] <= 1e-12
     assert diag["holdout_2025_uncertainty"]["max_reconcile_diff"] <= 1e-12
     calibration = diag["sources"]["holdout_2025_r2_calibration_sigma"]
-    calibration_bytes = (REPO_ROOT / calibration["path"]).read_bytes()
-    assert hashlib.sha256(calibration_bytes).hexdigest() == calibration["sha256"]
-    member_noise = json.loads(calibration_bytes)["member_noise_s"]
-    fixed_noise_var = sum(noise**2 for noise in member_noise) / len(member_noise)
+    calibration_path = REPO_ROOT / calibration["path"]
+    fixed_noise_var: float | None = None
+    if calibration_path.is_file():
+        calibration_bytes = calibration_path.read_bytes()
+        assert hashlib.sha256(calibration_bytes).hexdigest() == calibration["sha256"]
+        member_noise = json.loads(calibration_bytes)["member_noise_s"]
+        fixed_noise_var = sum(noise**2 for noise in member_noise) / len(member_noise)
     models = diag["holdout_2025_uncertainty"]["models"]
     for model in ("R2_unit", "R2_h2"):
         variance = models[model]["variance_decomposition"]
-        assert abs(variance["fixed_noise_var_mean"] - fixed_noise_var) <= 1e-12
+        if fixed_noise_var is not None:
+            assert abs(variance["fixed_noise_var_mean"] - fixed_noise_var) <= 1e-12
         assert variance["min_anchor_var"] >= 0.0
         assert variance["within_split_reconcile_diff"] <= 1e-12
-        assert abs(fixed_noise_var + variance["anchor_var_mean"] - variance["within_var_mean"]) <= 1e-12
+        assert (
+            abs(variance["fixed_noise_var_mean"] + variance["anchor_var_mean"] - variance["within_var_mean"])
+            <= 1e-12
+        )
         assert (
             abs(variance["fixed_noise_share"] + variance["anchor_share"] - variance["within_share"]) <= 1e-12
         )
@@ -559,6 +611,7 @@ def test_export_paper_artifacts_deterministic_in_tmp(tmp_path: Path) -> None:
     assert "\\newcommand{\\ApexPavaAlteredPct}{61.3\\%}" in macros_text
     assert "\\newcommand{\\ApexHoldoutPrimaryHfiveRtwoUnitFixedNoiseSharePct}{78.6\\%}" in macros_text
     assert "\\newcommand{\\ApexHoldoutPrimaryHfiveRtwoUnitAnchorSharePct}{9.7\\%}" in macros_text
+    assert "\\newcommand{\\ApexHoldoutStratBzeroUnitTwoStopMatches}{0}" in macros_text
     assert "\\newcommand{\\ApexHoldoutStratBzeroHtwoTwoStopMatches}{1}" in macros_text
     assert "\\newcommand{\\ApexHoldoutStratHtwoVsBzeroHtwoGapDiff}{\\ensuremath{-}0.69}" in macros_text
     assert "\\newcommand{\\ApexHoldoutStratHtwoVsBzeroHtwoGapCI}{[\\ensuremath{-}3.94, +2.25]}" in macros_text
@@ -667,12 +720,27 @@ def test_derive_table_variant_and_build_receipt_git_unknown(tmp_path: Path, monk
     from apexpinn.sim.tables import derive_table_variant, make_linear_tables
 
     base = make_linear_tables([0.04, 0.055, 0.07], offsets_s=[0.0, -0.3, -0.6], max_laps=20)
+    src_vals = base.values_s.mean(axis=0, keepdims=True) * 1.1
+    src_noise = np.zeros(1, dtype=np.float64)
+    extra_meta: dict[str, object] = {"nested": {"k": 1}}
     mean_v = derive_table_variant(
         base,
         variant="point_mean",
-        values_s=base.values_s.mean(axis=0, keepdims=True) * 1.1,
-        member_noise_s=np.zeros(1, dtype=np.float64),
+        values_s=src_vals,
+        member_noise_s=src_noise,
+        extra_metadata=extra_meta,
     )
+    orig_val = float(mean_v.values_s[0, 0, 0])
+    src_vals[0, 0, 0] = 999.0
+    src_noise[0] = 999.0
+    extra_meta["nested"] = {"k": 999}
+    assert float(mean_v.values_s[0, 0, 0]) == orig_val
+    assert float(mean_v.member_noise_s[0]) == 0.0
+    assert mean_v.metadata["nested"] == {"k": 1}
+    with pytest.raises(ValueError):
+        mean_v.values_s[0, 0, 0] = 99.0
+    with pytest.raises(ValueError):
+        mean_v.member_noise_s[0] = 99.0
     assert mean_v.table_config_hash is not None
     assert mean_v.table_config_hash != base.table_config_hash
     assert mean_v.metadata["table_config_hash"] == mean_v.table_config_hash
@@ -682,11 +750,20 @@ def test_derive_table_variant_and_build_receipt_git_unknown(tmp_path: Path, monk
 
     paper_dir = tmp_path / "paper"
     (paper_dir / "sections").mkdir(parents=True)
+    (paper_dir / "figures").mkdir(parents=True)
     (paper_dir / "main.tex").write_text("\\documentclass{article}\n", encoding="utf-8")
+    (paper_dir / "neurips.sty").write_text("% style\n", encoding="utf-8")
     (paper_dir / "main.log").write_text("Output written on main.pdf\n", encoding="utf-8")
     (paper_dir / "main.blg").write_text("You've used 1 entry\n", encoding="utf-8")
     (paper_dir / "main.pdf").write_bytes(b"%PDF-1.5\n")
     (paper_dir / "main.synctex.gz").write_bytes(b"synctex")
+    fig_pdf = paper_dir / "figures" / "fig_test.pdf"
+    fig_pdf.write_bytes(b"%PDF-1.4\n%fig\n")
+    fig_sha = hashlib.sha256(fig_pdf.read_bytes()).hexdigest()
+    (paper_dir / "figures" / "sources.json").write_text(
+        json.dumps({"figures": {"fig_test": {"pdf": fig_sha}}}, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
     script_path = REPO_ROOT / "scripts/build_paper.py"
     spec = importlib.util.spec_from_file_location("build_paper_test", script_path)
@@ -709,8 +786,112 @@ def test_derive_table_variant_and_build_receipt_git_unknown(tmp_path: Path, monk
     assert receipt["source_git_commit"] == "unknown"
     assert receipt["source_git_status_known"] is False
     assert receipt["source_git_dirty"] is None
+    assert receipt["figures_sources_verified"] is True
     assert "paper/main.tex" in receipt["paper_inputs_sha256"]
+    assert "paper/neurips.sty" in receipt["paper_inputs_sha256"]
+    assert "paper/figures/fig_test.pdf" in receipt["paper_inputs_sha256"]
     assert len(str(receipt["paper_inputs_digest"])) == 64
+
+    fig_pdf.write_bytes(b"%PDF-1.4\n%tampered\n")
+    with pytest.raises(RuntimeError, match="figure PDF SHA-256 mismatch"):
+        mod.build_paper(paper_dir)
+
+
+def test_version_alignment_and_pack_paper_summaries(tmp_path: Path) -> None:
+    import importlib.util
+    import shutil
+    import tomllib
+    import zipfile
+
+    import yaml
+
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    citation = yaml.safe_load((REPO_ROOT / "CITATION.cff").read_text(encoding="utf-8"))
+    manifest = load_release_manifest(REPO_ROOT / "configs/release_manifest_v1.yaml")
+    assert pyproject["project"]["version"] == "1.0.0"
+    assert citation["version"] == "1.0.0"
+    assert citation["date-released"] == "2026-12-08"
+    assert manifest["status"] == "staged_for_v1_release"
+
+    script_path = REPO_ROOT / "scripts/pack_paper_summaries.py"
+    spec = importlib.util.spec_from_file_location("pack_paper_summaries_test", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    syn_repo = tmp_path / "syn_repo"
+    (syn_repo / "configs").mkdir(parents=True)
+    shutil.copy2(
+        REPO_ROOT / "configs/release_manifest_v1.yaml",
+        syn_repo / "configs/release_manifest_v1.yaml",
+    )
+    for key, rel in mod.SUMMARY_RELATIVE_PATHS.items():
+        dst = syn_repo / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        payload: dict[str, object]
+        if key == "g1_review":
+            payload = {
+                "schema": "apexpinn.g1_review/v1",
+                "posthoc_source_flag_diagnostic": {
+                    "cases": [
+                        {"historical_rows": [{"obs_lap_time_s": 152.1, "proxy_y": 151.0}]},
+                        {"historical_rows": [{"obs_lap_time_s": 132.6, "proxy_y": 130.6}]},
+                    ]
+                },
+                "studies": {"mid": {"scores": []}},
+            }
+        else:
+            payload = {"key": key, "value": 1}
+        raw_text = json.dumps(payload, indent=2) + "\n"
+        if key == "g0_acceptance":
+            dst.write_bytes(raw_text.replace("\n", "\r\n").encode("utf-8"))
+        else:
+            dst.write_bytes(raw_text.encode("utf-8"))
+
+    zip1 = tmp_path / "out1.zip"
+    zip2 = tmp_path / "out2.zip"
+    rec1 = mod.pack_paper_summaries(syn_repo, zip1)
+    rec2 = mod.pack_paper_summaries(syn_repo, zip2)
+    assert rec1["zip_sha256"] == rec2["zip_sha256"]
+    assert rec1["file_count"] == 10
+    assert Path(rec1["sidecar_path"]).is_file()
+    with zipfile.ZipFile(zip1, "r") as zf:
+        g0_arc = mod.SUMMARY_RELATIVE_PATHS["g0_acceptance"].as_posix()
+        g0_bytes = zf.read(g0_arc)
+        assert b"\r\n" not in g0_bytes
+        sums_txt = zf.read("SHA256SUMS.txt").decode("utf-8")
+        assert f"{hashlib.sha256(g0_bytes).hexdigest()}  {g0_arc}" in sums_txt
+
+    with pytest.raises(ValueError, match="forbidden raw F1 token"):
+        mod.validate_summary_payload("g0_acceptance", '{"LapTime": 80.1}', {"LapTime": 80.1})
+    with pytest.raises(ValueError, match="disallowed lap-row keys outside g1_review"):
+        mod.validate_summary_payload("g0_acceptance", '{"obs_lap_time_s": 80.1}', {"obs_lap_time_s": 80.1})
+    with pytest.raises(ValueError, match="disallowed lap-row keys outside slow-lap diagnostic"):
+        mod.validate_summary_payload(
+            "g1_review",
+            '{"studies": {"obs_lap_time_s": 80.1}}',
+            {"studies": {"obs_lap_time_s": 80.1}},
+        )
+    with pytest.raises(ValueError, match="exceeds 8 historical rows"):
+        mod.validate_summary_payload(
+            "g1_review",
+            '{"posthoc_source_flag_diagnostic": {}}',
+            {"posthoc_source_flag_diagnostic": {"cases": [{"historical_rows": list(range(9))}]}},
+        )
+    with pytest.raises(ValueError, match="personal workstation path"):
+        mod.validate_summary_payload(
+            "g0_acceptance",
+            '{"path": "C:\\\\Users\\\\Alice\\\\repo"}',
+            {"path": "C:\\Users\\Alice\\repo"},
+        )
+
+    prov_path = REPO_ROOT / "paper/generated/provenance.json"
+    if not _MISSING_LOCAL_INPUTS and prov_path.is_file():
+        real_rec = mod.pack_paper_summaries(
+            REPO_ROOT, tmp_path / "real_bundle.zip", provenance_path=prov_path
+        )
+        assert real_rec["provenance_verified"] is True
+        assert real_rec["file_count"] == 10
 
 
 def test_zero_unicode_em_dash_in_release_and_paper_sources() -> None:
@@ -723,6 +904,7 @@ def test_zero_unicode_em_dash_in_release_and_paper_sources() -> None:
         REPO_ROOT / "reports/benchmark.md",
         REPO_ROOT / "reports/holdout_2025.md",
         REPO_ROOT / "scripts/build_paper.py",
+        REPO_ROOT / "scripts/pack_paper_summaries.py",
         REPO_ROOT / "scripts/compute_paper_posthoc_diagnostics.py",
         REPO_ROOT / "src/apexpinn/eval/holdout_2025.py",
         REPO_ROOT / "src/apexpinn/eval/paper_artifacts.py",

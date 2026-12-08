@@ -70,13 +70,19 @@ from apexpinn.sim.c6_policy import (
     SENSITIVITY_STRATUM,
     is_nonconsecutive_allocation,
     load_holdout_r2_policy,
+    resolve_allocation_for_strategy,
     resolve_compound_for_forecast,
 )
 from apexpinn.sim.pit_loss import PitLossEstimate
 from apexpinn.sim.reference_numpy import simulate_numpy
 from apexpinn.sim.simulator import RaceConfig, simulate
 from apexpinn.sim.strategies import generate_global_candidate_strategies
-from apexpinn.sim.tables import build_race_tables_from_b0, derive_table_variant, recover_b0_fold_parameters
+from apexpinn.sim.tables import (
+    DRY_NOMINATION_KEYS,
+    build_race_tables_from_b0,
+    derive_table_variant,
+    recover_b0_fold_parameters,
+)
 
 DEFAULT_HOLDOUT_BRONZE_ROOT = Path("data/bronze_holdout_2025")
 DEFAULT_HOLDOUT_SILVER_ROOT = Path("data/silver_holdout_2025")
@@ -1063,15 +1069,41 @@ def _evaluate_strategy_event(
         severity_arm="h2_causal_2023_2024",
         raw_energy_index=None,
     )
-    if r2_unit is None or r2_h2 is None:
+    expected_alloc = resolve_allocation_for_strategy(ev.event_id, allocation, mode=c6_mode)
+    if r2_unit is None or r2_h2 is None or expected_alloc is None:
         raise RuntimeError(f"{ev.event_id}: unexpected None R2 race tables under mode={c6_mode}")
-    model_alloc = r2_unit.metadata["model_compounds"]
+    expected_c_names = tuple(expected_alloc.model_compounds[role] for role in DRY_NOMINATION_KEYS)
+    expected_circuit_id = str(ev.event_id).split("_", 1)[1] if "_" in str(ev.event_id) else None
+    norm_cfg = bundle.normalizer
+    expected_raw_q = float(
+        norm_cfg["circuit_raw_energy_median_s"].get(
+            expected_circuit_id, norm_cfg["unseen_circuit_fallback_raw_energy"]
+        )
+    )
+    expected_q_by_fold = {
+        fold: float(
+            _clip_normalize(
+                np.array([expected_raw_q]),
+                norm_cfg["folds"][fold]["lower"],
+                norm_cfg["folds"][fold]["upper"],
+            )[0]
+        )
+        for fold in SOURCE_FOLDS
+    }
+    expected_sev_scale = _resolve_severity_scale(bundle, expected_circuit_id, "h2_causal_2023_2024")
+    model_alloc = expected_alloc.model_compounds
+    if r2_unit.metadata.get("model_compounds") != model_alloc:
+        raise ValueError(f"{ev.event_id}: R2 model_compounds mismatch against independent allocation")
+    if tuple(r2_unit.compound_names) != expected_c_names or tuple(r2_h2.compound_names) != expected_c_names:
+        raise ValueError(f"{ev.event_id}: R2 compound_names mismatch against independent allocation")
+    if abs(float(r2_h2.metadata["severity_scale"]) - expected_sev_scale) > 1e-12:
+        raise ValueError(f"{ev.event_id}: R2 severity_scale mismatch against bundle calibration")
+
     b0_params = {
         "slopes_by_compound": b0_comp.slopes_by_compound,
         "noise_s": b0_comp.noise_s,
         "model_hashes": [b0_comp.model_hash],
     }
-    sev_scale = float(r2_h2.metadata["severity_scale"])
     b0_unit = build_race_tables_from_b0(
         b0_params,
         model_alloc,
@@ -1086,27 +1118,28 @@ def _evaluate_strategy_event(
         race_length=ev.race_length,
         compound_offsets_s=offsets,
         monotone_project=True,
-        severity_scale=sev_scale,
+        severity_scale=expected_sev_scale,
     )
+    if tuple(b0_unit.compound_names) != expected_c_names or tuple(b0_h2.compound_names) != expected_c_names:
+        raise ValueError(f"{ev.event_id}: B0 compound_names mismatch against independent allocation")
 
-    assert r2_unit is not None and r2_h2 is not None and b0_unit is not None and b0_h2 is not None
     expected_table_hashes = {
         "r2_unit": identity(
             {
                 "bundle_model_hash": str(bundle.static_spec["model_hash"]),
                 "event_id": str(ev.event_id),
                 "mode": str(c6_mode),
-                "stratum": str(r2_unit.metadata["stratum"]),
+                "stratum": str(expected_alloc.stratum),
                 "race_length": int(ev.race_length),
                 "severity_arm": "unit",
                 "severity_scale": 1.0,
-                "compound_names": list(r2_unit.compound_names),
+                "compound_names": list(expected_c_names),
                 "compound_offsets_s": list(offsets),
                 "monotone_project": "pava",
                 "zero_anchor": bool(bundle.predictor.zero_anchor),
                 "noise_mode": "calibrated_h5",
-                "raw_energy_index": float(r2_unit.metadata["raw_energy_index"]),
-                "q_by_fold": dict(r2_unit.metadata["q_by_fold"]),
+                "raw_energy_index": expected_raw_q,
+                "q_by_fold": expected_q_by_fold,
             }
         ),
         "r2_h2": identity(
@@ -1114,17 +1147,17 @@ def _evaluate_strategy_event(
                 "bundle_model_hash": str(bundle.static_spec["model_hash"]),
                 "event_id": str(ev.event_id),
                 "mode": str(c6_mode),
-                "stratum": str(r2_h2.metadata["stratum"]),
+                "stratum": str(expected_alloc.stratum),
                 "race_length": int(ev.race_length),
                 "severity_arm": "h2_causal_2023_2024",
-                "severity_scale": float(sev_scale),
-                "compound_names": list(r2_h2.compound_names),
+                "severity_scale": float(expected_sev_scale),
+                "compound_names": list(expected_c_names),
                 "compound_offsets_s": list(offsets),
                 "monotone_project": "pava",
                 "zero_anchor": bool(bundle.predictor.zero_anchor),
                 "noise_mode": "calibrated_h5",
-                "raw_energy_index": float(r2_h2.metadata["raw_energy_index"]),
-                "q_by_fold": dict(r2_h2.metadata["q_by_fold"]),
+                "raw_energy_index": expected_raw_q,
+                "q_by_fold": expected_q_by_fold,
             }
         ),
         "b0_unit": identity(
@@ -1132,12 +1165,12 @@ def _evaluate_strategy_event(
                 "model": "B0",
                 "model_hash": str(b0_comp.model_hash),
                 "race_length": int(ev.race_length),
-                "compound_names": list(b0_unit.compound_names),
+                "compound_names": list(expected_c_names),
                 "compound_offsets_s": list(offsets),
                 "monotone_project": True,
                 "severity_scale": 1.0,
                 "noise_mode": "calibrated_h5",
-                "slopes_s_per_lap": [float(b0_comp.slopes_by_compound[c]) for c in b0_unit.compound_names],
+                "slopes_s_per_lap": [float(b0_comp.slopes_by_compound[c]) for c in expected_c_names],
             }
         ),
         "b0_h2": identity(
@@ -1145,12 +1178,12 @@ def _evaluate_strategy_event(
                 "model": "B0",
                 "model_hash": str(b0_comp.model_hash),
                 "race_length": int(ev.race_length),
-                "compound_names": list(b0_h2.compound_names),
+                "compound_names": list(expected_c_names),
                 "compound_offsets_s": list(offsets),
                 "monotone_project": True,
-                "severity_scale": float(sev_scale),
+                "severity_scale": float(expected_sev_scale),
                 "noise_mode": "calibrated_h5",
-                "slopes_s_per_lap": [float(b0_comp.slopes_by_compound[c]) for c in b0_h2.compound_names],
+                "slopes_s_per_lap": [float(b0_comp.slopes_by_compound[c]) for c in expected_c_names],
             }
         ),
     }
@@ -1164,7 +1197,7 @@ def _evaluate_strategy_event(
                 f"unexpected {label} table_config_hash on {ev.event_id}: "
                 f"{tbl.table_config_hash} != {expected_table_hashes[label]}"
             )
-    if abs(sev_scale - 1.0) > 1e-12:
+    if abs(expected_sev_scale - 1.0) > 1e-12:
         if r2_unit.table_config_hash == r2_h2.table_config_hash:
             raise ValueError(f"expected distinct r2_unit vs r2_h2 table_config_hash on {ev.event_id}")
         if b0_unit.table_config_hash == b0_h2.table_config_hash:
@@ -1290,7 +1323,7 @@ def _evaluate_strategy_event(
         "has_c6": bool(r2_unit.metadata["remapped_roles"]),
         "remapped_roles": dict(r2_unit.metadata["remapped_roles"]),
         "is_nonconsecutive": bool(r2_unit.metadata["is_nonconsecutive"]),
-        "severity_scale": sev_scale,
+        "severity_scale": expected_sev_scale,
         "pit_loss_median_s": pit.median_s,
         "pit_loss_iqr_s": pit.iqr_s,
         "n_global_candidates": len(batch.strategy_ids),
@@ -1343,7 +1376,11 @@ def _paired_strategy_bootstrap(
     }
 
 
-def _summarize_strategy_group(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def _summarize_strategy_group(
+    rows: Sequence[dict[str, Any]],
+    *,
+    n_rollouts: int | None = None,
+) -> dict[str, Any]:
     arm_keys = (
         "r2_unit_mean",
         "r2_unit_p90",
@@ -1357,7 +1394,7 @@ def _summarize_strategy_group(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     )
     primary = [r for r in rows if r["stratum"] == PRIMARY]
     secondary = [r for r in rows if r["stratum"] == SECONDARY]
-    return {
+    out: dict[str, Any] = {
         "n_total": len(rows),
         "n_primary_clean": len(primary),
         "n_secondary": len(secondary),
@@ -1377,6 +1414,9 @@ def _summarize_strategy_group(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "h4_all": _aggregate_global_h4(rows),
         "h4_primary_clean": _aggregate_global_h4(primary),
     }
+    if n_rollouts is not None:
+        out["n_rollouts"] = int(n_rollouts)
+    return out
 
 
 def _fmt_paired(pair: Mapping[str, Any]) -> str:
@@ -1808,6 +1848,7 @@ def run_holdout_2025_evaluation(
             "superseded_reason": superseded_reason,
             "forecasts_primary_jsonl": prim_jsonl_meta,
             "forecasts_sensitivity_c6_jsonl": c6_jsonl_meta,
+            "strategy_n_rollouts": int(n_rollouts),
         },
         "eligibility_summary": elig_summary,
         "eligibility": eligibility_list,
@@ -1826,11 +1867,11 @@ def run_holdout_2025_evaluation(
         "strategy": {
             "excluded_unsupported_events": strat_excluded_events,
             "primary_c1_c5": {
-                "summary": _summarize_strategy_group(strat_primary_rows),
+                "summary": _summarize_strategy_group(strat_primary_rows, n_rollouts=n_rollouts),
                 "events": strat_primary_rows,
             },
             "sensitivity_c6_to_c5": {
-                "summary": _summarize_strategy_group(strat_c6_rows),
+                "summary": _summarize_strategy_group(strat_c6_rows, n_rollouts=n_rollouts),
                 "events": strat_c6_rows,
             },
         },

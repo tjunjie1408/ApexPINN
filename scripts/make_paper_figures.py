@@ -882,12 +882,17 @@ def plot_fig_overview_pipeline(metrics: dict, out_dir: Path) -> dict[str, str]:
         handlelength=1.3,
     )
     r2_vs_b0 = paired_h5["R2_unit_vs_B0_unit"]
+
+    def _fmt_signed_pct(val: float) -> str:
+        return f"{val:+.2f}".replace("-", "\u2212")
+
     ax_b.text(
         0.5,
         0.79,
         (
-            f"M2-unit vs B0-unit: {r2_vs_b0['rel_rmse_reduction'] * 100:+.2f}% "
-            f"[{r2_vs_b0['ci95_low'] * 100:+.2f}, {r2_vs_b0['ci95_high'] * 100:+.2f}]%"
+            f"M2-unit vs B0-unit: {_fmt_signed_pct(r2_vs_b0['rel_rmse_reduction'] * 100)}% "
+            f"[{_fmt_signed_pct(r2_vs_b0['ci95_low'] * 100)}, "
+            f"{_fmt_signed_pct(r2_vs_b0['ci95_high'] * 100)}]%"
         ),
         transform=ax_b.transAxes,
         ha="center",
@@ -1169,6 +1174,7 @@ def build_paper_figures(repo_root: Path, out_dir: Path | None = None) -> dict[st
     fig4_hashes = plot_fig4_route_a_factorial(metrics, target_dir)
     manifest = {
         "schema": "apexpinn.paper_figures/v1",
+        "source_hash_normalization": "lf",
         "design_reference": {
             "source": "https://github.com/ChenLiu-1996/figures4papers",
             "commit": "daa2833f03878454cb9b6ad3f9ecb68acad36ade",

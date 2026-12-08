@@ -1,6 +1,6 @@
 [project]
 name = "apexpinn"
-version = "0.1.0"
+version = "1.0.0"
 description = "Physics-informed tire-degradation forecasting and pit-strategy simulation for Formula 1, in JAX"
 readme = "README.md"
 authors = [

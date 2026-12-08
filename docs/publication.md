@@ -1,7 +1,9 @@
 # Source, dataset and model publication
 
-This is the intended release structure. No GitHub push or Hugging Face upload is performed by this
-preparation. A published artifact is evidence of a release, not proof that unfinished research stages passed.
+This is the intended release structure. Source code is synchronized on GitHub (`main`), while Zenodo
+dual-DOI archiving (linking the GitHub code Release DOI with the preprint PDF DOI) and Hugging Face
+dataset/model uploads remain separate user-authorized actions. A published artifact is evidence of a
+release, not proof that unfinished research stages passed.
 
 ## Three-Layer Decoupling Contract (Scientific, Mapping, and Implementation)
 
@@ -47,7 +49,7 @@ Migrated from the manuscript appendix so internal engineering codes remain docum
 | `S1a`-`S1d` | Synthetic unit, recovery, profile, misspecification tests | `experiments/s1/` |
 | `S5a`, `S5b` | Analytic 1-stop parity check; strategy alignment gate | `src/apexpinn/sim/`, `src/apexpinn/eval/route_a_eval.py` |
 | `T13` | Partial historical physics export cells | `configs/t13_cloud_v1.yaml` |
-| `T14` | Full-development hierarchical training (`PREPARED_NOT_RUN`) | `src/apexpinn/train/route_a_study.py` |
+| `T14` | Zero-fit `R2` 30-member predictor freeze (`r2_m2_v1_route_a_20261202`); archived full-development hierarchical `M2` training (`PREPARED_NOT_RUN`) | `src/apexpinn/models/r2_freeze.py`, `src/apexpinn/train/route_a_study.py` |
 | `T16` | Hardware JAX vs. NumPy simulator timing benchmark | `data/reviews/benchmark_t16_20261202/benchmark.json`, `data/reviews/benchmark_t16_wsl_gpu_20261203/benchmark.json` |
 | `T18` | One-shot 2025 temporal holdout evaluation | `data/reviews/holdout_2025_r2_20261202/review.json` |
 | `Route A` | Post-hoc empirical offsets + PAVA table calibration | `src/apexpinn/models/r2_freeze.py`, `data/reviews/simulator_route_a_v2_20261123/route_a_eval.json` |
@@ -75,9 +77,14 @@ Figure filenames preserve their original on-disk stems under `paper/figures/` so
 uv run python scripts/compute_paper_posthoc_diagnostics.py
 uv run python scripts/export_paper_artifacts.py
 uv run python scripts/make_paper_figures.py
+uv run python scripts/pack_paper_summaries.py
 uv run python scripts/build_paper.py
 uv run pytest -v tests/test_paper_pipeline.py tests/test_simulator.py tests/test_r2_freeze_and_c6.py tests/test_holdout_2025.py tests/test_route_a_eval.py tests/test_route_a_calibration.py tests/test_frozen.py tests/test_global_strategies.py tests/test_benchmark.py tests/test_pit_loss.py tests/test_contracts.py
 ```
+
+### Zenodo Companion Aggregate Summary Bundle (`v1.0.0`)
+
+Because GitHub (`github_code`) intentionally excludes untracked local review directories (`experiments/g0_*`, `experiments/g1_*`, `data/reviews/`), `scripts/pack_paper_summaries.py` packages the 10 approved, LF-normalized aggregate summary JSONs (`SHA256SUMS.txt`, `MANIFEST.json`, `README_SUMMARIES.md`) into `data/release_bundles/apexpinn_v1.0.0_paper_summaries.zip` for attachment to the Zenodo Preprint DOI alongside `paper/main.pdf`. Zero raw FastF1 timing feeds or row-level lap tables (`bronze`, `silver`, `gold_*`, `holdout_*`) are redistributed; frozen `experiments/g1_real_20261103/review.json` preserves only its two four-lap slow-outlier diagnostic cases (`posthoc_source_flag_diagnostic.cases`, mirroring `reports/eval_baselines.md`). Canonical LF SHA-256 digests are enforced via `.gitattributes` and recorded in `paper/generated/provenance.json` and `paper/figures/sources.json`.
 
 ## GitHub: source and readable evidence
 
@@ -92,9 +99,9 @@ outside public Git commits, and will be linked later via its published preprint 
 retained strictly as a documented `pdflatex`-inclusion exception, while compiled `paper/main.pdf` and
 all other `paper/*.pdf` files stay excluded from releases.
 
-Large data/checkpoints, credentials, Terraform state, local instructions, MCP/Colab receipts,
+Large datasets, binary checkpoints, archives, credentials, Terraform state, local instructions, MCP/Colab receipts,
 row-level baseline `study.json` dumps, downloaded tools and one-off verification scripts are
-excluded from the source release (`validate_release_candidate_paths`). Local exclusions and shared
+excluded from the source release (`validate_release_candidate_paths`, enforcing path-level allowlists and denylists). Local exclusions and shared
 ignore rules serve different purposes; do not force-add private files.
 
 Some historical cloud input archives contain local agent instructions. Do not upload entire workstation
@@ -145,12 +152,20 @@ licenses, visibility and release scope remain user choices. No placeholder URL i
 ## Evidence needed for a showcase
 
 Tie the GitHub revision, data revision, model files and reported metrics together with hashes and stable
-release identifiers. Verify a fresh download and the documented model-load/prediction path using a
-clean checkout (`NOT RUN` locally for the final preprint bundle). Keep release verification separate
-from training and scientific gates.
+release identifiers. A code-only clean-checkout smoke check on GitHub `main` (`7af8eff`, excluding
+local `paper/`, `data/`, `RECORD.md`, and `AGENTS.md`) passed `uv sync --frozen`, `ruff check/format`,
+`validate_release_candidate_paths` across `447` tracked files (`github_code`), and all `11` no-fit
+pytest suites (`98 passed, 6 skipped, 0 failed`). Building on that baseline for `v1.0.0`, an isolated
+non-Git LF source archive (`uv lock --check` OK) unpacked with the companion 10-summary bundle
+(`data/release_bundles/apexpinn_v1.0.0_paper_summaries.zip`) passes `SHA256SUMS.txt` (`10/10 OK`),
+reproduces all `12` LF source digests, `metrics_macros.tex`, `tables.tex`, and all `5` figure
+PDF/PNG/SVG artifacts bit-for-bit against `paper/generated/provenance.json` and
+`paper/figures/sources.json`, and passes `tests/test_paper_pipeline.py` (`7 passed, 3 skipped,
+0 failed`). Keep release verification separate from training and scientific gates.
 
 The zero-fit `R2` freeze (`T14`), `T15`/`T16` JAX simulator and Windows CPU / WSL2 RTX 5060 GPU
 benchmarks, and one-shot `T18` 2025 temporal holdout are documented in [project status](status.md)
 and [reports/holdout_2025.md](../reports/holdout_2025.md); remote datacenter GPUs, 2025 `R2_unit`
-rank-stability resampling, top-$k$/regret diagnostics, and clean-checkout reproduction remain `NOT RUN`,
-and any public release push/upload remains pending explicit user authorization.
+rank-stability resampling, top-$k$/regret diagnostics, and `T14` Branch 2 full-dev training remain
+`NOT RUN`, while GitHub `main` source sync is active and Zenodo dual-DOI / Hugging Face publishing
+await user release creation.

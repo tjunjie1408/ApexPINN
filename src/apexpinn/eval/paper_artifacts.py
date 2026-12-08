@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from apexpinn.cloud.artifacts import digest, write_json
+from apexpinn.cloud.artifacts import digest_text_lf, write_json
 
 DEFAULT_MANIFEST_PATH = Path("configs/release_manifest_v1.yaml")
 INPUT_RELATIVE_PATHS = {
@@ -114,6 +114,30 @@ def validate_release_candidate_paths(
         ".h5",
         ".hdf5",
     )
+    binary_checkpoint_archive_suffixes = (
+        ".eqx",
+        ".ckpt",
+        ".pt",
+        ".pth",
+        ".safetensors",
+        ".zip",
+        ".tar",
+        ".tar.gz",
+        ".tgz",
+        ".7z",
+        ".rar",
+    )
+    credential_filenames = {
+        "id_rsa",
+        "id_ed25519",
+        "id_ecdsa",
+        "id_dsa",
+        "credentials.json",
+        "token.json",
+        "netrc",
+        ".netrc",
+        ".envrc",
+    }
 
     violations: list[str] = []
     for raw_item in paths:
@@ -131,9 +155,10 @@ def validate_release_candidate_paths(
             ".aws" in parts_lower
             or ".ssh" in parts_lower
             or name_lower == ".env"
-            or name_lower.startswith(".env.")
+            or name_lower.startswith((".env.", "client_secret"))
             or name_lower.endswith(".env")
             or ".env." in name_lower
+            or name_lower in credential_filenames
             or any(name_lower.endswith(suf) for suf in (".pem", ".key", ".p12", ".pfx", ".tfvars"))
             or name_lower == "terraform.tfstate"
             or name_lower.endswith(".tfstate")
@@ -160,6 +185,11 @@ def validate_release_candidate_paths(
             continue
         if name_lower.endswith(tabular_cache_suffixes):
             violations.append(f"tabular/array/checkpoint data export forbidden in {target} releases: {norm}")
+            continue
+        if name_lower.endswith(binary_checkpoint_archive_suffixes):
+            violations.append(
+                f"binary model/checkpoint or archive artifact forbidden in {target} releases: {norm}"
+            )
             continue
         if any(part.startswith(("colab_", "mcp_")) for part in parts_lower[:-1]):
             violations.append(
@@ -437,13 +467,18 @@ def collect_paper_metrics(repo_root: Path) -> dict[str, Any]:
     s2_h4 = s2_gc["h4"]["primary"]
 
     sources = {
-        key: {"path": rel.as_posix(), "sha256": digest(resolved[key])}
+        key: {
+            "path": rel.as_posix(),
+            "sha256": digest_text_lf(resolved[key]),
+            "line_ending_normalization": "lf",
+        }
         for key, rel in INPUT_RELATIVE_PATHS.items()
     }
 
     return {
         "schema": "apexpinn.paper_metrics/v1",
         "license": manifest["license"],
+        "source_hash_normalization": "lf",
         "sources": sources,
         "g0": {
             "configured_events": int(g0_pop["configured_events"]),
@@ -2041,6 +2076,11 @@ def render_metrics_macros_tex(metrics: Mapping[str, Any]) -> str:
         ),
         ("ApexHoldoutPrimaryHfiveNStints", f"{int(h25_h5['R2_unit']['n_stints'])}", h25_src),
         (
+            "ApexHoldoutStratBzeroUnitTwoStopMatches",
+            f"{int(sa_25['b0_unit_mean']['confusion']['c22'])}",
+            diag_src,
+        ),
+        (
             "ApexHoldoutStratBzeroHtwoTwoStopMatches",
             f"{int(h25_diag['b0_h2_two_stop_matches'])}",
             h25_src,
@@ -3056,8 +3096,10 @@ def export_paper_artifacts(repo_root: Path, out_dir: Path | None = None) -> dict
 
     macros_path = target_dir / "metrics_macros.tex"
     tables_path = target_dir / "tables.tex"
-    macros_path.write_text(macros_tex, encoding="utf-8")
-    tables_path.write_text(tables_tex, encoding="utf-8")
+    with macros_path.open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write(macros_tex)
+    with tables_path.open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write(tables_tex)
 
     def _portable_path(p: Path) -> str:
         try:
@@ -3067,10 +3109,17 @@ def export_paper_artifacts(repo_root: Path, out_dir: Path | None = None) -> dict
 
     provenance = {
         "schema": "apexpinn.paper_provenance/v1",
+        "source_hash_normalization": "lf",
         "sources": metrics["sources"],
         "outputs": {
-            "metrics_macros_tex": {"path": _portable_path(macros_path), "sha256": digest(macros_path)},
-            "tables_tex": {"path": _portable_path(tables_path), "sha256": digest(tables_path)},
+            "metrics_macros_tex": {
+                "path": _portable_path(macros_path),
+                "sha256": digest_text_lf(macros_path),
+            },
+            "tables_tex": {
+                "path": _portable_path(tables_path),
+                "sha256": digest_text_lf(tables_path),
+            },
         },
         "metrics": metrics,
     }

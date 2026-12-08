@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
@@ -508,16 +509,21 @@ def derive_table_variant(
     extra_metadata: Mapping[str, Any] | None = None,
 ) -> DegTables:
     """Return a derived DegTables variant with recalculated table_config_hash and metadata."""
-    new_vals = np.asarray(tables.values_s if values_s is None else values_s, dtype=np.float64)
-    new_noise = np.asarray(
-        tables.member_noise_s if member_noise_s is None else member_noise_s, dtype=np.float64
+    new_vals = np.array(tables.values_s if values_s is None else values_s, dtype=np.float64, copy=True)
+    new_vals.flags.writeable = False
+    new_noise = np.array(
+        tables.member_noise_s if member_noise_s is None else member_noise_s,
+        dtype=np.float64,
+        copy=True,
     )
+    new_noise.flags.writeable = False
     new_offsets = (
         tables.compound_offsets_s
         if compound_offsets_s is None
         else tuple(float(x) for x in compound_offsets_s)
     )
     new_zero = tables.zero_anchored if zero_anchored is None else bool(zero_anchored)
+    extra_meta_copy = copy.deepcopy(dict(extra_metadata)) if extra_metadata else {}
     payload: dict[str, Any] = {
         "parent_table_config_hash": tables.table_config_hash,
         "model_hash": str(tables.model_hash),
@@ -529,12 +535,12 @@ def derive_table_variant(
         "compound_offsets_s": list(new_offsets),
         "zero_anchored": new_zero,
     }
-    if extra_metadata:
-        payload["extra_metadata"] = dict(extra_metadata)
+    if extra_meta_copy:
+        payload["extra_metadata"] = extra_meta_copy
     new_hash = identity(payload)
-    new_meta = dict(tables.metadata)
-    if extra_metadata:
-        new_meta.update(extra_metadata)
+    new_meta = copy.deepcopy(dict(tables.metadata))
+    if extra_meta_copy:
+        new_meta.update(copy.deepcopy(extra_meta_copy))
     new_meta["variant"] = str(variant)
     new_meta["parent_table_config_hash"] = tables.table_config_hash
     new_meta["table_config_hash"] = new_hash

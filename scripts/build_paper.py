@@ -9,7 +9,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from apexpinn.cloud.artifacts import digest, write_json
+from apexpinn.cloud.artifacts import digest, digest_text_lf, write_json
 
 LOG_FAILURE_PATTERNS = (
     re.compile(r"^! ", re.MULTILINE),
@@ -84,6 +84,22 @@ def build_paper(paper_dir: Path, *, timeout_s: int = 180) -> dict[str, object]:
     if not pdf_path.is_file() or pdf_path.stat().st_size == 0:
         raise RuntimeError(f"missing or empty PDF output: {pdf_path}")
 
+    sources_path = paper_dir / "figures" / "sources.json"
+    figures_sources_verified = sources_path.is_file()
+    if figures_sources_verified:
+        sources_data = json.loads(sources_path.read_text(encoding="utf-8"))
+        fig_entries = sources_data.get("figures")
+        if not isinstance(fig_entries, dict) or not fig_entries:
+            raise RuntimeError(f"missing figures manifest entries in {sources_path}")
+        for stem, entry in fig_entries.items():
+            if not isinstance(entry, dict) or "pdf" not in entry:
+                raise RuntimeError(f"missing pdf SHA-256 entry for {stem} in {sources_path}")
+            fig_pdf = paper_dir / "figures" / f"{stem}.pdf"
+            if not fig_pdf.is_file():
+                raise RuntimeError(f"missing figure PDF referenced in sources.json: {fig_pdf}")
+            if digest(fig_pdf) != str(entry["pdf"]):
+                raise RuntimeError(f"figure PDF SHA-256 mismatch against sources.json for {fig_pdf.name}")
+
     version = subprocess.run(["pdflatex", "--version"], capture_output=True, text=True, check=True)
     repo_root = paper_dir.parent
     git_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True)
@@ -99,22 +115,29 @@ def build_paper(paper_dir: Path, *, timeout_s: int = 180) -> dict[str, object]:
     section_tex_files = (
         sorted((paper_dir / "sections").glob("*.tex")) if (paper_dir / "sections").is_dir() else []
     )
+    figure_pdf_files = (
+        sorted((paper_dir / "figures").glob("*.pdf")) if (paper_dir / "figures").is_dir() else []
+    )
     paper_input_candidates = [
         paper_dir / "main.tex",
+        paper_dir / "neurips.sty",
         paper_dir / "extra_pkgs.tex",
         paper_dir / "appendix.tex",
         paper_dir / "references.bib",
         *section_tex_files,
+        *figure_pdf_files,
         paper_dir / "generated" / "metrics_macros.tex",
         paper_dir / "generated" / "tables.tex",
         paper_dir / "generated" / "provenance.json",
-        paper_dir / "figures" / "sources.json",
+        sources_path,
     ]
     paper_inputs_sha256: dict[str, str] = {}
     for inp in paper_input_candidates:
         if inp.is_file():
             rel_inp = inp.relative_to(repo_root).as_posix() if inp.is_relative_to(repo_root) else inp.name
-            paper_inputs_sha256[rel_inp] = digest(inp)
+            paper_inputs_sha256[rel_inp] = (
+                digest(inp) if inp.suffix.lower() == ".pdf" else digest_text_lf(inp)
+            )
     paper_inputs_digest = hashlib.sha256(
         json.dumps(paper_inputs_sha256, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
@@ -132,6 +155,7 @@ def build_paper(paper_dir: Path, *, timeout_s: int = 180) -> dict[str, object]:
         "source_git_commit": source_git_commit,
         "source_git_status_known": source_git_status_known,
         "source_git_dirty": source_git_dirty,
+        "figures_sources_verified": figures_sources_verified,
         "paper_inputs_digest": paper_inputs_digest,
         "paper_inputs_sha256": paper_inputs_sha256,
         "unresolved_issues": [],
